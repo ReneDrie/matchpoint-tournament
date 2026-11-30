@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const project = "matchpoint-integration";
@@ -16,6 +17,76 @@ function compose(...args) {
     encoding: "utf8",
     stdio: args.includes("up") ? "inherit" : "pipe",
   });
+}
+
+function sql(query) {
+  return execFileSync(
+    "docker",
+    [
+      "compose",
+      "-p",
+      project,
+      "-f",
+      composeFile,
+      "exec",
+      "-T",
+      "database-test",
+      "mysql",
+      "-umatchpoint_test",
+      "-pmatchpoint_test",
+      "matchpoint_test",
+      "-N",
+      "-B",
+      "-e",
+      query,
+    ],
+    { cwd: new URL("../..", import.meta.url), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+  ).trim();
+}
+
+function applySqlFile(path) {
+  execFileSync(
+    "docker",
+    [
+      "compose",
+      "-p",
+      project,
+      "-f",
+      composeFile,
+      "exec",
+      "-T",
+      "database-test",
+      "mysql",
+      "-umatchpoint_test",
+      "-pmatchpoint_test",
+      "matchpoint_test",
+    ],
+    {
+      cwd: new URL("../..", import.meta.url),
+      input: readFileSync(new URL(`../../${path}`, import.meta.url)),
+      stdio: ["pipe", "pipe", "ignore"],
+    },
+  );
+}
+
+function outbox() {
+  return compose("exec", "-T", "api-test", "cat", "/tmp/matchpoint-mail-outbox.jsonl")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+function lastMail(messageType, recipient) {
+  const mail = outbox().findLast((entry) => entry.message_type === messageType && entry.recipient === recipient);
+  assert.ok(mail, `Geen ${messageType}-mail voor ${recipient} in de test-outbox.`);
+  return mail;
+}
+
+function linkToken(mail, parameter = "token") {
+  const href = mail.html.match(/href="([^"]+)"/)?.[1]?.replaceAll("&amp;", "&");
+  assert.ok(href, "Mail bevat geen link.");
+  return new URL(href).searchParams.get(parameter);
 }
 
 async function waitForApi() {
@@ -66,7 +137,9 @@ async function login(credentials) {
 
 test("critical payment and authorization flows", { timeout: 180_000 }, async (t) => {
   compose("down", "--volumes", "--remove-orphans");
-  try {
+  // Teardown is a hook, not try/finally: newer Node versions do not wait for `await t.test()`.
+  t.after(() => compose("down", "--volumes", "--remove-orphans"));
+  {
     compose("up", "--build", "-d");
     await waitForApi();
     compose(
@@ -182,6 +255,162 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       assert.equal(audit.payload.pagination.total, 1);
     });
 
+    await t.test("issues player links without revealing known emails or logging secrets", async () => {
+      const email = "integration-player@matchpoint.test";
+      const unknown = await request("/api/players/access-link", {
+        method: "POST",
+        json: { email: "nobody@matchpoint.test" },
+      });
+      assert.equal(unknown.response.status, 202);
+      assert.equal(sql("SELECT COUNT(*) FROM email_messages WHERE recipient_email = 'nobody@matchpoint.test'"), "0");
+
+      const known = await request("/api/players/access-link", { method: "POST", json: { email } });
+      assert.equal(known.response.status, 202, JSON.stringify(known.payload));
+      assert.deepEqual(known.payload, unknown.payload);
+      assert.deepEqual(known.payload, { sent: true });
+      assert.equal(
+        sql(
+          `SELECT COUNT(*) FROM email_messages WHERE recipient_email = '${email}' AND message_type = 'player_access_link'`,
+        ),
+        "1",
+      );
+
+      const token = linkToken(lastMail("player_access_link", email));
+      assert.equal(token?.length, 64);
+      const me = await request(`/api/players/me?token=${token}`);
+      assert.equal(me.response.status, 200);
+      assert.equal(me.payload.player.email, email);
+      const saved = await request("/api/players/me", {
+        method: "PATCH",
+        json: {
+          token,
+          name: "Integration Player",
+          phone: "+31687654321",
+          date_of_birth: "1990-01-01",
+          knltb_number: "12345678",
+          entrance_song_query: "Queen - Don't Stop Me Now",
+        },
+      });
+      assert.equal(saved.response.status, 200, JSON.stringify(saved.payload));
+      assert.equal(
+        sql(`SELECT phone FROM players WHERE email = '${email}' AND registration_status = 'confirmed'`),
+        "+31687654321",
+      );
+      assert.equal((await request(`/api/players/me?token=${token}`)).response.status, 410);
+
+      // A newer abandoned checkout for the same email must not win over the confirmed registration.
+      sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
+        SELECT tournament_id, 'Abandoned Checkout', email, phone, date_of_birth, NOW(), knltb_number, entrance_song_query, 'payment_pending', privacy_version, NOW(), terms_version, NOW()
+        FROM players WHERE email = '${email}' AND registration_status = 'confirmed'`);
+      const duplicate = await request("/api/players/access-link", { method: "POST", json: { email } });
+      assert.equal(duplicate.response.status, 202);
+      const duplicateToken = linkToken(lastMail("player_access_link", email));
+      assert.notEqual(duplicateToken, token);
+      const opened = await request(`/api/players/me?token=${duplicateToken}`);
+      assert.equal(opened.payload.player.registration_status, "confirmed");
+      assert.equal(opened.payload.player.name, "Integration Player");
+
+      const admin = await login(adminCredentials);
+      const invitation = await request("/api/auth/invitations", {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { name: "Second Administrator", email: "second-admin@matchpoint.test", role: "administrator" },
+      });
+      assert.equal(invitation.response.status, 201, JSON.stringify(invitation.payload));
+      const invitationMail = lastMail("staff_invitation", "second-admin@matchpoint.test");
+      assert.match(invitationMail.html, /Administrator-account/);
+      assert.doesNotMatch(invitationMail.html, /Host-account/);
+      const accepted = await request("/api/auth/invitations/accept", {
+        method: "POST",
+        json: { token: linkToken(invitationMail), password: "SecondAdmin2027!" },
+      });
+      assert.equal(accepted.response.status, 201);
+      const secondAdmin = await login({ email: "second-admin@matchpoint.test", password: "SecondAdmin2027!" });
+      assert.equal(secondAdmin.user.role, "administrator");
+
+      const hostInvitation = await request("/api/auth/invitations", {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { name: "Second Host", email: "second-host@matchpoint.test", role: "host" },
+      });
+      const hostMail = lastMail("staff_invitation", "second-host@matchpoint.test");
+      assert.match(hostMail.html, /Host-account/);
+      await request("/api/auth/invitations/accept", {
+        method: "POST",
+        json: { token: linkToken(hostMail), password: "SecondHost2027!" },
+      });
+      const host = await login({ email: "second-host@matchpoint.test", password: "SecondHost2027!" });
+      const denied = await request("/api/auth/invitations", {
+        method: "POST",
+        cookie: host.cookie,
+        csrf: host.csrf,
+        json: { name: "Nope", email: "nope@matchpoint.test", role: "administrator" },
+      });
+      assert.equal(denied.response.status, 403);
+
+      assert.equal(
+        sql(
+          `SELECT JSON_EXTRACT(metadata_json, '$.invitation_id') FROM email_messages WHERE recipient_email = 'second-host@matchpoint.test'`,
+        ),
+        String(hostInvitation.payload.invitation_id),
+      );
+      assert.equal(
+        sql(
+          `SELECT COUNT(*) FROM email_messages WHERE metadata_json LIKE '%token%' OR metadata_json LIKE '%http%' OR metadata_json LIKE '%\\_url%'`,
+        ),
+        "0",
+      );
+    });
+
+    await t.test("answers waitlist joins identically for new and existing entries", async () => {
+      const capacity = sql("SELECT capacity FROM tournaments WHERE id = 1");
+      // Fill the smallest allowed edition (32) with confirmed players so no public seat is free.
+      sql("UPDATE tournaments SET capacity = 32 WHERE id = 1");
+      sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
+        WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 32)
+        SELECT 1, CONCAT('Filler ', n), CONCAT('filler', n, '@matchpoint.test'), '+31600000000', '1990-01-01', NOW(), 'x', 'confirmed', 'v', NOW(), 'v', NOW() FROM seq`);
+      try {
+        const json = { name: "Waiting Player", email: "waiting@matchpoint.test" };
+        const first = await request("/api/waitlist", { method: "POST", json });
+        assert.equal(first.response.status, 202, JSON.stringify(first.payload));
+        assert.deepEqual(first.payload, { joined: true });
+        const before = sql(
+          "SELECT CONCAT(id, ':', position, ':', status) FROM waitlist_entries WHERE email = 'waiting@matchpoint.test'",
+        );
+        const second = await request("/api/waitlist", { method: "POST", json });
+        assert.equal(second.response.status, 202);
+        assert.deepEqual(second.payload, first.payload);
+        assert.equal(
+          sql(
+            "SELECT CONCAT(id, ':', position, ':', status) FROM waitlist_entries WHERE email = 'waiting@matchpoint.test'",
+          ),
+          before,
+        );
+        assert.equal(sql("SELECT COUNT(*) FROM waitlist_entries WHERE email = 'waiting@matchpoint.test'"), "1");
+      } finally {
+        sql("DELETE FROM players WHERE email LIKE 'filler%@matchpoint.test'");
+        sql(`UPDATE tournaments SET capacity = ${Number(capacity)} WHERE id = 1`);
+      }
+    });
+
+    await t.test("migration scrubs links that were logged before", async () => {
+      sql(`INSERT INTO email_messages (message_type, recipient_email, subject, metadata_json)
+        VALUES ('staff_invitation', 'legacy@matchpoint.test', 'Legacy', '{"invitation_id": 7, "accept_url": "http://localhost:3000/beheer/uitnodiging?token=abc"}')`);
+      applySqlFile("backend/database/migrations/011_email_log_hardening.sql");
+      assert.equal(
+        sql("SELECT metadata_json FROM email_messages WHERE recipient_email = 'legacy@matchpoint.test'"),
+        '{"invitation_id": 7}',
+      );
+      assert.equal(
+        sql(
+          "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'matchpoint_test' AND TABLE_NAME = 'email_messages' AND COLUMN_NAME = 'message_type'",
+        ),
+        "varchar(40)",
+      );
+    });
+
     await t.test("requires CSRF for logout and revokes the session", async () => {
       const admin = await login(adminCredentials);
       const noCsrf = await request("/api/auth/logout", { method: "POST", cookie: admin.cookie });
@@ -192,7 +421,5 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       );
       assert.equal((await request("/api/auth/me", { cookie: admin.cookie })).response.status, 401);
     });
-  } finally {
-    compose("down", "--volumes", "--remove-orphans");
   }
 });

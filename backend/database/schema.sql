@@ -313,7 +313,7 @@ CREATE TABLE email_messages (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   tournament_id BIGINT UNSIGNED NULL,
   created_by BIGINT UNSIGNED NULL,
-  message_type ENUM('secure_link','payment_confirmation','waitlist_invitation','daily_summary','broadcast','staff_invitation','staff_password_reset') NOT NULL,
+  message_type VARCHAR(40) NOT NULL,
   recipient_email VARCHAR(190) NOT NULL,
   subject VARCHAR(255) NOT NULL,
   provider_message_id VARCHAR(190) NULL,

@@ -4,14 +4,13 @@ import { useWaitlistForm } from "./WaitlistForm.hooks";
 
 export function WaitlistForm() {
   const form = useWaitlistForm();
-  if (form.position !== null)
+  if (form.joined)
     return (
       <div className="registration-card waitlist-card">
         <p className="kicker">WACHTLIJST</p>
         <h2>Je staat op de lijst</h2>
         <p className="muted">
-          Je hebt positie <strong>#{form.position}</strong>. Zodra er een plek vrijkomt kunnen we je per e-mail
-          uitnodigen. De inschrijflink blijft dan 48 uur geldig.
+          Zodra er een plek vrijkomt kunnen we je per e-mail uitnodigen. De inschrijflink blijft dan 48 uur geldig.
         </p>
       </div>
     );

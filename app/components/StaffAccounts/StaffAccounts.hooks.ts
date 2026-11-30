@@ -10,6 +10,7 @@ export function useStaffAccounts(user: StaffUser) {
   const [invitations, setInvitations] = useState<StaffInvitation[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [role, setRole] = useState<"host" | "administrator">("host");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -39,7 +40,7 @@ export function useStaffAccounts(user: StaffUser) {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": user.csrf_token },
-      body: JSON.stringify({ name, email, role: "host" }),
+      body: JSON.stringify({ name, email, role }),
     });
     const result = await response.json();
     if (!response.ok) {
@@ -49,6 +50,7 @@ export function useStaffAccounts(user: StaffUser) {
     }
     setName("");
     setEmail("");
+    setRole("host");
     setNotice(
       result.email_status === "sent"
         ? "De uitnodiging is verstuurd."
@@ -71,5 +73,5 @@ export function useStaffAccounts(user: StaffUser) {
     if (!response.ok) return setError(result.error ?? "Account wijzigen is niet gelukt.");
     await load();
   }
-  return { accounts, invitations, name, setName, email, setEmail, busy, error, notice, invite, toggle };
+  return { accounts, invitations, name, setName, email, setEmail, role, setRole, busy, error, notice, invite, toggle };
 }

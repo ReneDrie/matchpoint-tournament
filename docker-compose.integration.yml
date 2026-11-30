@@ -18,6 +18,7 @@ services:
       MOLLIE_FAKE: "true"
       MOLLIE_FAKE_GET_STATUS: paid
       BREVO_API_KEY: ""
+      MAIL_OUTBOX_PATH: /tmp/matchpoint-mail-outbox.jsonl
     depends_on:
       database-test:
         condition: service_healthy

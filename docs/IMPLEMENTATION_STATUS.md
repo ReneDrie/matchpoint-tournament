@@ -2,9 +2,9 @@
 
 Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na iedere afgeronde feature bij, samen met de relevante tests en database-migraties.
 
-**Laatst bijgewerkt:** 18 augustus 2026
+**Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Integratietests voor betaling en autorisatie
+**Laatste afgeronde feature:** Veilige links en berichtenlogboek gehard (OpenSpec-change `harden-secure-links`)
 
 ## Statuslegenda
 
@@ -14,9 +14,9 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 ## Huidige volgende stap
 
-### Geautomatiseerde integratietests voor bracketprogressie
+### TransIP-deployment als statische build (`transip-static-deployment`)
 
-De eerstvolgende aanbevolen bouwstap legt publicatie van de loting, bye-doorstroming, winnaarselectie en veilige correctie van afhankelijke uitslagen vast in dezelfde geïsoleerde integratietestomgeving.
+Gedrag wordt vanaf nu vastgelegd in `openspec/specs/`; de volgorde van de openstaande changes staat in `docs/OPENSPEC_GAP_ANALYSIS.md`. De eerstvolgende change maakt de frontend uploadbaar naar Apache en begint met de vinext-exportspike (taak 1.1). De eerder geplande integratietests voor bracketprogressie zijn onderdeel van `protect-live-bracket`.
 
 ## 0. Technische basis en beheerinterface
 
@@ -42,7 +42,7 @@ De eerstvolgende aanbevolen bouwstap legt publicatie van de loting, bye-doorstro
 - ✅ Tijdelijke reservering van een plek tijdens de betaalflow.
 - ✅ Mollie checkout-aanmaak en webhookbasis met auditregistratie.
 - ✅ Staff-login met beveiligde sessies, CSRF-controle en rollen.
-- ✅ Staff-uitnodigingen voor Administrator en Host.
+- ✅ Staff-uitnodigingen voor Administrator en Host, met rolkeuze in het uitnodigingsformulier en de rol in de uitnodigingsmail.
 - ✅ Host-accountbeheer met uitnodigen, activeren, deactiveren en sessies intrekken.
 - ✅ Rate limiting op gevoelige publieke acties.
 
@@ -53,11 +53,13 @@ De eerstvolgende aanbevolen bouwstap legt publicatie van de loting, bye-doorstro
 - ✅ Idempotente webhook/statusverwerking en betaalbevestigingsmail via Brevo.
 - ✅ Wachtlijstformulier, dashboardbeheer, plekreservering en veilige uitnodigingslink.
 - ✅ Uitnodigingsmail wordt via Brevo verzonden of zonder key veilig in de lokale mailwachtrij gezet.
-- ✅ Beveiligde, eenmalige e-maillinks met 30 minuten geldigheid en speler-selfservice.
+- ✅ Beveiligde, eenmalige e-maillinks met 30 minuten geldigheid en speler-selfservice. De linkaanvraag gaf tot 30 november 2026 een 500 voor bekende adressen; nu altijd 202, alleen voor de actuele editie en met voorkeur voor de bevestigde inschrijving.
+- ✅ Wachtlijstaanmelding geeft voor nieuwe en bestaande adressen hetzelfde antwoord en toont geen positie meer.
+- ✅ Berichtenlogboek bevat geen tokens of links meer; berichttypen worden in de applicatie gecontroleerd (`Mail::MESSAGE_TYPES`).
 - ✅ Spotify-zoekresultaten suggereren, gekozen track opslaan en veilig terugvallen op vrije tekst.
 - ✅ Wachtwoord vergeten/herstellen voor staff met enumeratiebestendige aanvraag, eenmalige link en sessie-intrekking.
 
-Relevante migratie: `010_staff_password_resets.sql` voegt reset-tokens en het e-mailberichttype voor staff-wachtwoordherstel toe.
+Relevante migraties: `010_staff_password_resets.sql` voegt reset-tokens en het e-mailberichttype voor staff-wachtwoordherstel toe. `011_email_log_hardening.sql` maakt `email_messages.message_type` een VARCHAR(40) en verwijdert eerder gelogde links onomkeerbaar uit `metadata_json`; deze migratie moet ook op de lokale ontwikkeldatabase worden toegepast.
 
 ## 2. CRM en toernooibeheer
 
