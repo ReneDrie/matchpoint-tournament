@@ -7,7 +7,14 @@ export type ConnectionStatus = "loading" | "live" | "offline";
 
 type Cached<T> = { data: T; etag: string | null; receivedAt: number };
 
-const CACHE_PREFIX = "matchpoint:feed:";
+/**
+ * A request without an answer in this time counts as failed. Venue wifi can swallow requests
+ * without an error; without a limit one hanging poll would stall polling and keep showing "Live".
+ */
+export const REQUEST_TIMEOUT_MS = 15_000;
+
+/** localStorage prefix of every cached feed; staff feeds use `staff:` keys below it (see staffCache.ts). */
+export const CACHE_PREFIX = "matchpoint:feed:";
 
 function readCache<T>(key: string): Cached<T> | null {
   try {
@@ -46,6 +53,9 @@ export function usePolledResource<T>(
   const [status, setStatus] = useState<ConnectionStatus>("loading");
   const [fromCache, setFromCache] = useState(false);
   const [receivedAt, setReceivedAt] = useState<number | null>(null);
+  // When the request behind the current state was sent: an answer to a request sent before some
+  // event (such as a failed save) says nothing about the server's state after that event.
+  const [requestedAt, setRequestedAt] = useState<number | null>(null);
   const [error, setError] = useState("");
   const poller = useRef<Poller | null>(null);
   const generation = useRef(0);
@@ -53,15 +63,27 @@ export function usePolledResource<T>(
   useEffect(() => {
     let active = true;
     let started = generation.current;
+    let sentAt = 0;
 
     const fetchOnce = async (etag: string | null, signal: AbortSignal): Promise<PollResult<T>> => {
       started = generation.current;
-      const response = await fetch(url, {
-        credentials,
-        cache: "no-store",
-        signal,
-        headers: etag ? { "If-None-Match": etag } : undefined,
-      });
+      sentAt = Date.now();
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(new DOMException("Timeout", "TimeoutError")), REQUEST_TIMEOUT_MS);
+      const stop = () => timeout.abort(signal.reason);
+      signal.addEventListener("abort", stop);
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          credentials,
+          cache: "no-store",
+          signal: timeout.signal,
+          headers: etag ? { "If-None-Match": etag } : undefined,
+        });
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stop);
+      }
       if (response.status === 304) return { kind: "unchanged" };
       const result = await response.json().catch(() => null);
       if (!response.ok || result === null) throw new Error(result?.error ?? errorMessage);
@@ -77,6 +99,7 @@ export function usePolledResource<T>(
         setStatus("live");
         setFromCache(false);
         setReceivedAt(at);
+        setRequestedAt(sentAt);
         setError("");
         if (cacheKey) writeCache(cacheKey, { data: next, etag, receivedAt: at });
       },
@@ -85,6 +108,7 @@ export function usePolledResource<T>(
         setStatus("live");
         setFromCache(false);
         setReceivedAt(at);
+        setRequestedAt(sentAt);
         setError("");
         if (cacheKey) {
           const cached = readCache<T>(cacheKey);
@@ -132,5 +156,5 @@ export function usePolledResource<T>(
   }, []);
   const refresh = useCallback(() => poller.current?.refreshNow(), []);
 
-  return { data, status, fromCache, receivedAt, error, replace, refresh };
+  return { data, status, fromCache, receivedAt, requestedAt, error, replace, refresh };
 }

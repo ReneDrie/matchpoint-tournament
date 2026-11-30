@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { API_URL } from "../shared/config";
+import { sessionConfirmed, staffFeedKey } from "../shared/staffCache";
+import { useDisplayServiceWorker } from "../shared/useDisplayServiceWorker";
+import { usePolledResource } from "../shared/usePolledResource";
 import type { ScheduleData, ScheduleItem, StaffUser, TournamentMatch } from "../shared/types";
 
 export type ScheduleRef = { kind: "match" | "item"; id: number };
@@ -11,10 +14,20 @@ export function toInputDate(value: string) {
 }
 
 export function useSchedule(tournamentId: number, user: StaffUser) {
-  const [data, setData] = useState<ScheduleData | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Keeps this page loadable without network (public/display-sw.js).
+  useDisplayServiceWorker();
+  // Refreshed like the matches view and kept on this device for read-only use offline.
+  const feed = usePolledResource<ScheduleData>(`${API_URL}/api/admin/tournaments/${tournamentId}/schedule`, {
+    credentials: "include",
+    cacheKey: staffFeedKey(user.id, tournamentId, "schedule"),
+    errorMessage: "De planning kon niet worden geladen.",
+  });
+  const data = feed.data;
+  const loading = feed.status === "loading" && data === null;
+  const writable = feed.status === "live" && !feed.fromCache && sessionConfirmed(user);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [saveError, setError] = useState("");
+  const error = saveError || (data === null ? feed.error : "");
   const [planOpen, setPlanOpen] = useState(false);
   const [item, setItem] = useState<ScheduleItem | "new" | null>(null);
   const [match, setMatch] = useState<TournamentMatch | null>(null);
@@ -31,7 +44,7 @@ export function useSchedule(tournamentId: number, user: StaffUser) {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "De planning kon niet worden opgeslagen.");
-      setData(result);
+      feed.replace(result);
       return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "De planning kon niet worden opgeslagen.");
@@ -40,25 +53,6 @@ export function useSchedule(tournamentId: number, user: StaffUser) {
       setBusy(false);
     }
   }
-
-  useEffect(() => {
-    let active = true;
-    fetch(`${API_URL}/api/admin/tournaments/${tournamentId}/schedule`, { credentials: "include" })
-      .then(async (response) => {
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error ?? "De planning kon niet worden geladen.");
-        if (active) setData(result);
-      })
-      .catch((cause) => {
-        if (active) setError(cause instanceof Error ? cause.message : "De planning kon niet worden geladen.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [tournamentId]);
 
   const scheduledMatches = useMemo(
     () => data?.matches.filter((entry) => entry.scheduled_at && entry.court_id) ?? [],
@@ -111,6 +105,11 @@ export function useSchedule(tournamentId: number, user: StaffUser) {
   return {
     data,
     loading,
+    status: feed.status,
+    fromCache: feed.fromCache,
+    receivedAt: feed.receivedAt,
+    writable,
+    resync: feed.refresh,
     busy,
     error,
     planOpen,

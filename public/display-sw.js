@@ -1,8 +1,10 @@
 /*
- * Service worker for the public venue screens /presentatie and /toernooi.
+ * Service worker for the event-day screens: the public /presentatie and /toernooi, and the
+ * staff /beheer/wedstrijden and /beheer/planning (read-only offline, see host-view-resilience).
  *
  * It keeps an app shell so a reload works with no network at all:
- * - the two display pages: network first, the cached copy when the network fails;
+ * - those four pages: network first, the cached copy when the network fails (the pages are the
+ *   same static HTML for everyone; staff data comes from the API and is cached by the app);
  * - Next.js build files (/_next/static/, content-hashed): cache first;
  * - uploaded slide images and logos (api/uploads/): cache first, at most 80 kept.
  * API data is not touched: the pages keep their last feed in localStorage themselves.
@@ -12,7 +14,7 @@
 const SHELL = "matchpoint-display-shell-v1";
 const MEDIA = "matchpoint-display-media-v1";
 const MEDIA_LIMIT = 80;
-const DISPLAY_PAGES = ["presentatie/", "toernooi/"];
+const DISPLAY_PAGES = ["presentatie/", "toernooi/", "beheer/wedstrijden/", "beheer/planning/"];
 
 const scopePath = new URL(self.registration.scope).pathname; // e.g. "/tournament/"
 const pageUrl = (page) => new URL(page, self.registration.scope).href;

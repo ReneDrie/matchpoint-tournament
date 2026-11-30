@@ -6,6 +6,7 @@ import { MatchScheduleModal } from "./MatchScheduleModal";
 import { PlanScheduleModal } from "./PlanScheduleModal";
 import { ScheduleItemModal } from "./ScheduleItemModal";
 import type { ScheduleRef } from "./Schedule.hooks";
+import { StaffFeedBar } from "../shared/StaffFeedBar";
 import { useSchedule } from "./Schedule.hooks";
 
 type LaneEntry = { kind: "match"; value: TournamentMatch } | { kind: "item"; value: ScheduleItem };
@@ -90,11 +91,12 @@ export function Schedule({ tournamentId, user }: { tournamentId: number; user: S
   if (controller.loading || !controller.data)
     return (
       <section className="panel full">
-        <div className="empty-state">Planning laden…</div>
+        <div className="empty-state">{controller.loading ? "Planning laden…" : controller.error}</div>
       </section>
     );
   const data = controller.data;
-  const editable = user.role === "administrator";
+  // Changing the planning needs a live connection and a confirmed session.
+  const editable = user.role === "administrator" && controller.writable;
   const activeCourts = data.courts.filter((court) => Boolean(court.is_active));
   const editingItem = controller.item !== "new" ? controller.item : null;
   const date = new Date(data.tournament.starts_at.replace(" ", "T")).toLocaleDateString("nl-NL", {
@@ -131,6 +133,14 @@ export function Schedule({ tournamentId, user }: { tournamentId: number; user: S
             </div>
           )}
         </section>
+        <StaffFeedBar
+          status={controller.status}
+          fromCache={controller.fromCache}
+          receivedAt={controller.receivedAt}
+          writable={controller.writable}
+          readOnlyText="Alleen-lezen: dit is de laatst bekende planning, mogelijk verouderd. Wijzigen kan weer zodra de verbinding terug is."
+          resync={controller.resync}
+        />
         {controller.error && <p className="inline-error">{controller.error}</p>}
         {data.conflicts.length > 0 && (
           <section className="schedule-conflicts">

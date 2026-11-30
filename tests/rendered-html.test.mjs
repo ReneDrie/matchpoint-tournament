@@ -180,12 +180,20 @@ test("pre-renders the public presentation", async () => {
 
 test("ships the display service worker for offline reloads of the venue screens", async () => {
   const worker = await readFile(new URL("display-sw.js", outDir), "utf8");
-  assert.match(worker, /DISPLAY_PAGES = \["presentatie\/", "toernooi\/"\]/);
+  assert.match(
+    worker,
+    /DISPLAY_PAGES = \["presentatie\/", "toernooi\/", "beheer\/wedstrijden\/", "beheer\/planning\/"\]/,
+  );
   // API data is never cached by the worker; only build files, the two pages and uploads.
   assert.doesNotMatch(worker, /api\/public/);
   const hook = await readFile(new URL("../app/components/shared/useDisplayServiceWorker.ts", import.meta.url), "utf8");
   assert.match(hook, /display-sw\.js/);
-  for (const file of ["LivePresentation/LivePresentation.hooks.ts", "PublicTournament/PublicTournament.hooks.ts"]) {
+  for (const file of [
+    "LivePresentation/LivePresentation.hooks.ts",
+    "PublicTournament/PublicTournament.hooks.ts",
+    "Matches/Matches.hooks.ts",
+    "Schedule/Schedule.hooks.ts",
+  ]) {
     const source = await readFile(new URL(`../app/components/${file}`, import.meta.url), "utf8");
     assert.match(source, /useDisplayServiceWorker\(\)/);
   }
