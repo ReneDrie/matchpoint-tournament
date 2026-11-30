@@ -25,6 +25,8 @@ export function PlayerTable({
       payment_pending: "Betaling open",
       cancelled: "Geannuleerd",
       refunded: "Terugbetaald",
+      expired: "Verlopen",
+      refund_required: "Terugbetaling nodig",
       waitlisted: "Wachtlijst",
     })[status] ?? status;
   return (

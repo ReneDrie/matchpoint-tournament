@@ -100,7 +100,7 @@ CREATE TABLE players (
   doubles_rating VARCHAR(20) NULL,
   entrance_song_query VARCHAR(255) NOT NULL,
   entrance_song_url VARCHAR(500) NULL,
-  registration_status ENUM('payment_pending','confirmed','cancelled','refunded') NOT NULL DEFAULT 'payment_pending',
+  registration_status ENUM('payment_pending','confirmed','cancelled','refunded','expired','refund_required') NOT NULL DEFAULT 'payment_pending',
   payment_reservation_expires_at DATETIME NULL,
   checked_in_at DATETIME NULL,
   privacy_version VARCHAR(40) NOT NULL,
@@ -108,13 +108,17 @@ CREATE TABLE players (
   terms_version VARCHAR(40) NOT NULL,
   terms_accepted_at DATETIME NOT NULL,
   anonymized_at DATETIME NULL,
+  -- At most one pending or confirmed registration per email per edition.
+  active_email VARCHAR(190)
+    GENERATED ALWAYS AS (IF(registration_status IN ('payment_pending','confirmed'), email, NULL)) STORED,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT players_tournament_fk FOREIGN KEY (tournament_id) REFERENCES tournaments(id) ON DELETE CASCADE,
   UNIQUE KEY players_number_unique (tournament_id, player_number),
   INDEX players_status_idx (tournament_id, registration_status),
   INDEX players_email_idx (tournament_id, email),
-  INDEX players_checkin_idx (tournament_id, checked_in_at)
+  INDEX players_checkin_idx (tournament_id, checked_in_at),
+  UNIQUE KEY players_active_email_unique (tournament_id, active_email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE player_access_tokens (
@@ -152,15 +156,19 @@ CREATE TABLE payments (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   player_id BIGINT UNSIGNED NOT NULL,
   provider VARCHAR(30) NOT NULL DEFAULT 'mollie',
-  provider_payment_id VARCHAR(100) NOT NULL UNIQUE,
+  provider_payment_id VARCHAR(100) NULL UNIQUE,
+  idempotency_key CHAR(36) NULL,
+  checkout_url VARCHAR(500) NULL,
   amount_cents INT UNSIGNED NOT NULL,
   currency CHAR(3) NOT NULL DEFAULT 'EUR',
   status VARCHAR(30) NOT NULL,
   paid_at DATETIME NULL,
   refunded_at DATETIME NULL,
+  last_checked_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT payments_player_fk FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE RESTRICT,
+  UNIQUE KEY payments_idempotency_unique (idempotency_key),
   INDEX payments_status_idx (status),
   INDEX payments_player_idx (player_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -391,4 +399,5 @@ INSERT INTO schema_migrations (version) VALUES
   ('009_sponsor_packages'),
   ('010_staff_password_resets'),
   ('011_email_log_hardening'),
-  ('012_bracket_protection');
+  ('012_bracket_protection'),
+  ('013_registration_checkout');

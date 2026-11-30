@@ -9,30 +9,56 @@ use RuntimeException;
 
 final class PaymentGateway
 {
-    public static function create(array $parameters): object
+    /**
+     * Creates a Mollie payment. The idempotency key makes a retry with the same key return the
+     * same payment instead of a second one (Mollie keeps keys for one hour).
+     */
+    public static function create(array $parameters, string $idempotencyKey): object
     {
         if (self::usesFake()) {
-            return new FakePayment(
-                'tr_test_' . bin2hex(random_bytes(8)),
-                'open',
-                (string)($parameters['redirectUrl'] ?? '')
-            );
+            $control = self::fakeControl();
+            self::fakeLog('create', ['parameters' => $parameters, 'idempotency_key' => $idempotencyKey]);
+            if (!empty($control['fail_create'])) throw new RuntimeException('Fake Mollie: aanmaken mislukt.');
+            // Same key, same payment: mirrors Mollie's idempotency.
+            $id = 'tr_test_' . substr(hash('sha256', $idempotencyKey), 0, 16);
+            return new FakePayment($id, 'open', (string)($parameters['redirectUrl'] ?? ''));
         }
 
-        return self::client()->payments->create($parameters);
+        $client = self::client();
+        $client->setIdempotencyKey($idempotencyKey);
+        return $client->payments->create($parameters);
     }
 
     public static function get(string $paymentId): object
     {
         if (self::usesFake()) {
-            $status = trim((string)(getenv('MOLLIE_FAKE_GET_STATUS') ?: 'paid'));
+            self::fakeLog('get', ['id' => $paymentId]);
+            $control = self::fakeControl();
+            $status = trim((string)($control['statuses'][$paymentId] ?? $control['get_status'] ?? getenv('MOLLIE_FAKE_GET_STATUS') ?: 'paid'));
             if (!in_array($status, ['open', 'pending', 'paid', 'failed', 'canceled', 'expired'], true)) {
-                throw new RuntimeException('Ongeldige MOLLIE_FAKE_GET_STATUS voor de integratietests.');
+                throw new RuntimeException('Ongeldige fake-betaalstatus voor de integratietests.');
             }
             return new FakePayment($paymentId, $status);
         }
 
         return self::client()->payments->get($paymentId);
+    }
+
+    /** Test-only: per-test behaviour of the fake provider, read from MOLLIE_FAKE_CONTROL_PATH. */
+    private static function fakeControl(): array
+    {
+        $path = (string)getenv('MOLLIE_FAKE_CONTROL_PATH');
+        if ($path === '' || !is_file($path)) return [];
+        $decoded = json_decode((string)file_get_contents($path), true);
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /** Test-only: every fake call is appended to MOLLIE_FAKE_LOG_PATH so tests can count them. */
+    private static function fakeLog(string $operation, array $details): void
+    {
+        $path = (string)getenv('MOLLIE_FAKE_LOG_PATH');
+        if ($path === '') return;
+        file_put_contents($path, json_encode(['operation' => $operation] + $details, JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
     }
 
     private static function usesFake(): bool

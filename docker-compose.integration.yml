@@ -20,6 +20,14 @@ services:
       MOLLIE_FAKE_GET_STATUS: paid
       BREVO_API_KEY: ""
       MAIL_OUTBOX_PATH: /tmp/matchpoint-mail-outbox.jsonl
+      # Test-only fake Mollie controls and call log (see PaymentGateway).
+      MOLLIE_FAKE_CONTROL_PATH: /tmp/matchpoint-fake-mollie.json
+      MOLLIE_FAKE_LOG_PATH: /tmp/matchpoint-fake-mollie.jsonl
+      # Spotify configured but unreachable, to test the outage path.
+      SPOTIFY_CLIENT_ID: integration
+      SPOTIFY_CLIENT_SECRET: integration
+      SPOTIFY_ACCOUNTS_URL: http://127.0.0.1:9
+      SPOTIFY_API_URL: http://127.0.0.1:9
     depends_on:
       database-test:
         condition: service_healthy
