@@ -23,7 +23,9 @@ header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: ' . Urls::frontendOrigin());
 header('Vary: Origin');
 header('Access-Control-Allow-Credentials: true');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token, If-None-Match');
+header('Access-Control-Expose-Headers: ETag');
+header('Access-Control-Max-Age: 600');
 header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
 header('Cache-Control: no-store');
 header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
@@ -315,7 +317,6 @@ function publicTournamentPagePayload(PDO $db, array $tournament): array
         'matches' => $matches,
         'schedule_items' => $scheduleItems,
         'sponsors' => $publicSponsors,
-        'refreshed_at' => gmdate(DATE_ATOM),
     ];
 }
 
@@ -668,13 +669,95 @@ function activeRegistration(PDO $db, int $tournamentId, string $email): ?array
     return $row ?: null;
 }
 
+/**
+ * The edition every public feed shows. One rule for /toernooi, /presentatie and the
+ * registration page: the most recent edition that is open for registration or live; when there
+ * is none, the most recent completed one, so results stay visible after the event.
+ * (`tournament-editions` replaces this with an explicit active edition.)
+ */
+function publicEdition(PDO $db): ?array
+{
+    $tournament = $db->query(
+        "SELECT * FROM tournaments WHERE status IN ('registration','live','completed')
+         ORDER BY status = 'completed', starts_at DESC, id DESC LIMIT 1"
+    )->fetch();
+    return $tournament ?: null;
+}
+
+/**
+ * Answers a public feed with an ETag. A client that sends the ETag of its current data in
+ * If-None-Match gets 304 without a body when nothing changed. `no-cache` lets clients and
+ * proxies keep the response but always revalidate it.
+ */
+function jsonWithEtag(array $payload): never
+{
+    $body = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $etag = '"' . substr(hash('sha256', (string)$body), 0, 32) . '"';
+    header('Cache-Control: no-cache');
+    header('ETag: ' . $etag);
+    // Apache's compression may add a suffix such as -gzip to the ETag it sends on.
+    $sent = array_map(
+        static fn(string $tag): string => preg_replace('/-(gzip|br|deflate)"$/', '"', trim($tag)) ?? '',
+        explode(',', (string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''))
+    );
+    if (in_array($etag, $sent, true)) {
+        http_response_code(304);
+        exit;
+    }
+    http_response_code(200);
+    echo $body;
+    exit;
+}
+
+/** Returns an uploaded file, or answers 413 (too large) or 422 (missing or broken). */
+function uploadedFile(string $field, int $maxBytes, string $tooLargeMessage, string $missingMessage): array
+{
+    $file = $_FILES[$field] ?? null;
+    if ($file === null) {
+        // Over post_max_size PHP drops the whole body, so the file is simply absent.
+        $length = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
+        if ($length > $maxBytes) Http::json(['error' => $tooLargeMessage], 413);
+        Http::json(['error' => $missingMessage], 422);
+    }
+    $error = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) Http::json(['error' => $tooLargeMessage], 413);
+    if ($error !== UPLOAD_ERR_OK) Http::json(['error' => $missingMessage], 422);
+    if ((int)$file['size'] > $maxBytes) Http::json(['error' => $tooLargeMessage], 413);
+    return $file;
+}
+
+/** The edition's default slide duration (seconds). */
+function defaultSlideSeconds(PDO $db, int $tournamentId): int
+{
+    $statement = $db->prepare('SELECT default_slide_seconds FROM tournaments WHERE id = ? LIMIT 1');
+    $statement->execute([$tournamentId]);
+    $seconds = $statement->fetchColumn();
+    if ($seconds === false) Http::json(['error' => 'Toernooi niet gevonden.'], 404);
+    return (int)$seconds;
+}
+
+/** A slide duration between 3 and 300 seconds; empty means the given default. */
+function slideDuration(mixed $value, int $default): int
+{
+    $seconds = ($value === null || $value === '') ? $default : (int)$value;
+    return min(300, max(3, $seconds));
+}
+
+/** A sponsor slide must show an active sponsor of the same edition. */
+function assertSlideSponsor(PDO $db, ?int $sponsorId, int $tournamentId): void
+{
+    $sponsor = $db->prepare('SELECT id FROM sponsors WHERE id = ? AND tournament_id = ? AND is_active = 1');
+    $sponsor->execute([(int)$sponsorId, $tournamentId]);
+    if (!$sponsor->fetch()) Http::json(['error' => 'Kies een actieve sponsor van dit toernooi.'], 422);
+}
+
 function presentationSlidesPayload(PDO $db, int $tournamentId, bool $activeOnly = false): array
 {
     $statement = $db->prepare(
         'SELECT ps.id, ps.tournament_id, ps.type, ps.title, ps.content_json, ps.image_path, ps.sponsor_id,
                 ps.duration_seconds, ps.sort_order, ps.is_active, s.name AS sponsor_name, s.logo_path AS sponsor_logo_path
          FROM presentation_slides ps LEFT JOIN sponsors s ON s.id = ps.sponsor_id
-         WHERE ps.tournament_id = ?' . ($activeOnly ? ' AND ps.is_active = 1' : '') . ' ORDER BY ps.sort_order, ps.id'
+         WHERE ps.tournament_id = ?' . ($activeOnly ? " AND ps.is_active = 1 AND (ps.type <> 'sponsor' OR s.is_active = 1)" : '') . ' ORDER BY ps.sort_order, ps.id'
     );
     $statement->execute([$tournamentId]);
     return array_map(static function (array $slide): array {
@@ -781,7 +864,7 @@ try {
     }
 
     if ($method === 'GET' && $path === '/api/public/tournament') {
-        $tournament = $db->query("SELECT * FROM tournaments WHERE status IN ('registration','live') ORDER BY starts_at LIMIT 1")->fetch();
+        $tournament = publicEdition($db);
         if (!$tournament) Http::json(['error' => 'Er is momenteel geen actief toernooi.'], 404);
         $confirmed = $db->prepare("SELECT COUNT(*) FROM players WHERE tournament_id = ? AND registration_status = 'confirmed'");
         $confirmed->execute([(int)$tournament['id']]);
@@ -2081,9 +2164,7 @@ try {
         $current->execute([$sponsorId]);
         $sponsor = $current->fetch();
         if (!$sponsor) Http::json(['error' => 'Sponsor niet gevonden.'], 404);
-        if (!isset($_FILES['logo']) || $_FILES['logo']['error'] !== UPLOAD_ERR_OK) Http::json(['error' => 'Kies een geldig SVG-logo.'], 422);
-        $file = $_FILES['logo'];
-        if ((int)$file['size'] > 2 * 1024 * 1024) Http::json(['error' => 'Het sponsorlogo mag maximaal 2 MB zijn.'], 422);
+        $file = uploadedFile('logo', 2 * 1024 * 1024, 'Het sponsorlogo is te groot: het maximum is 2 MB.', 'Kies een geldig SVG-logo.');
         $content = file_get_contents($file['tmp_name']);
         $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
         if ($content === false || !in_array($mime, ['image/svg+xml', 'text/plain', 'application/xml', 'text/xml'], true) || !preg_match('/<svg\b[^>]*>/i', $content) || !preg_match('/<\/svg\s*>/i', $content)) {
@@ -2200,14 +2281,10 @@ try {
         $allowed = ['custom', 'sponsor', 'upcoming_matches', 'round_announcement', 'featured_round'];
         if (!in_array($type, $allowed, true)) Http::json(['error' => 'Ongeldig slidetype.'], 422);
         $title = trim((string)($data['title'] ?? '')) ?: null;
-        $duration = min(300, max(3, (int)($data['duration_seconds'] ?? 10)));
+        $duration = slideDuration($data['duration_seconds'] ?? null, defaultSlideSeconds($db, $tournamentId));
         $sponsorId = $type === 'sponsor' ? (int)($data['sponsor_id'] ?? 0) : null;
         if ($type === 'custom' && !$title) Http::json(['error' => 'Vul een titel in.'], 422);
-        if ($type === 'sponsor') {
-            $sponsor = $db->prepare('SELECT id FROM sponsors WHERE id = ? AND tournament_id = ? AND is_active = 1');
-            $sponsor->execute([$sponsorId, $tournamentId]);
-            if (!$sponsor->fetch()) Http::json(['error' => 'Kies een actieve sponsor.'], 422);
-        }
+        if ($type === 'sponsor') assertSlideSponsor($db, $sponsorId, $tournamentId);
         $order = $db->prepare('SELECT COALESCE(MAX(sort_order), 0) + 1 FROM presentation_slides WHERE tournament_id = ?');
         $order->execute([$tournamentId]);
         $content = [
@@ -2226,9 +2303,7 @@ try {
         $user = Auth::requireRole($db, ['administrator']);
         Auth::verifyCsrf($user);
         $tournamentId = (int)$matches[1];
-        if (!isset($_FILES['image']) || $_FILES['image']['error'] !== UPLOAD_ERR_OK) Http::json(['error' => 'Kies een geldige afbeelding.'], 422);
-        $file = $_FILES['image'];
-        if ((int)$file['size'] > 10 * 1024 * 1024) Http::json(['error' => 'De afbeelding mag maximaal 10 MB zijn.'], 422);
+        $file = uploadedFile('image', 10 * 1024 * 1024, 'De afbeelding is te groot: het maximum is 10 MB.', 'Kies een geldige afbeelding.');
         $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
         $extensions = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
         if (!isset($extensions[$mime]) || !getimagesize($file['tmp_name'])) Http::json(['error' => 'Alleen JPG, PNG en WebP zijn toegestaan.'], 422);
@@ -2239,7 +2314,7 @@ try {
         $order = $db->prepare('SELECT COALESCE(MAX(sort_order), 0) + 1 FROM presentation_slides WHERE tournament_id = ?');
         $order->execute([$tournamentId]);
         $title = trim((string)($_POST['title'] ?? '')) ?: pathinfo((string)$file['name'], PATHINFO_FILENAME);
-        $duration = min(300, max(3, (int)($_POST['duration_seconds'] ?? 10)));
+        $duration = slideDuration($_POST['duration_seconds'] ?? null, defaultSlideSeconds($db, $tournamentId));
         $path = '/uploads/presentation/' . $filename;
         try {
             $db->prepare("INSERT INTO presentation_slides (tournament_id, type, title, image_path, duration_seconds, sort_order, is_active) VALUES (?, 'image', ?, ?, ?, ?, 1)")
@@ -2258,16 +2333,28 @@ try {
         Auth::verifyCsrf($user);
         $slideId = (int)$matches[1];
         $data = Http::input();
-        $current = $db->prepare('SELECT tournament_id, type FROM presentation_slides WHERE id = ? LIMIT 1');
+        $current = $db->prepare('SELECT tournament_id, type, title, content_json, sponsor_id, duration_seconds, is_active FROM presentation_slides WHERE id = ? LIMIT 1');
         $current->execute([$slideId]);
         $slide = $current->fetch();
         if (!$slide) Http::json(['error' => 'Slide niet gevonden.'], 404);
-        $title = trim((string)($data['title'] ?? '')) ?: null;
-        $duration = min(300, max(3, (int)($data['duration_seconds'] ?? 10)));
-        $sponsorId = $slide['type'] === 'sponsor' ? (int)($data['sponsor_id'] ?? 0) : null;
-        $content = ['subtitle' => trim((string)($data['subtitle'] ?? '')) ?: null, 'body' => trim((string)($data['body'] ?? '')) ?: null, 'round_number' => !empty($data['round_number']) ? (int)$data['round_number'] : null];
+        $tournamentId = (int)$slide['tournament_id'];
+        // Only supplied fields change; everything that is left out keeps its value.
+        $title = array_key_exists('title', $data) ? (trim((string)$data['title']) ?: null) : $slide['title'];
+        if ($slide['type'] === 'custom' && !$title) Http::json(['error' => 'Vul een titel in.'], 422);
+        $duration = array_key_exists('duration_seconds', $data) ? slideDuration($data['duration_seconds'], (int)$slide['duration_seconds']) : (int)$slide['duration_seconds'];
+        $sponsorId = $slide['sponsor_id'] !== null ? (int)$slide['sponsor_id'] : null;
+        if ($slide['type'] === 'sponsor' && array_key_exists('sponsor_id', $data)) {
+            $sponsorId = (int)$data['sponsor_id'];
+            assertSlideSponsor($db, $sponsorId, $tournamentId);
+        }
+        $content = $slide['content_json'] ? (json_decode((string)$slide['content_json'], true) ?: []) : [];
+        foreach (['subtitle', 'body'] as $field) {
+            if (array_key_exists($field, $data)) $content[$field] = trim((string)$data[$field]) ?: null;
+        }
+        if (array_key_exists('round_number', $data)) $content['round_number'] = !empty($data['round_number']) ? (int)$data['round_number'] : null;
+        $isActive = array_key_exists('is_active', $data) ? (bool)$data['is_active'] : (bool)$slide['is_active'];
         $db->prepare('UPDATE presentation_slides SET title = ?, content_json = ?, sponsor_id = ?, duration_seconds = ?, is_active = ? WHERE id = ?')
-            ->execute([$title, json_encode($content, JSON_UNESCAPED_UNICODE), $sponsorId ?: null, $duration, !empty($data['is_active']) ? 1 : 0, $slideId]);
+            ->execute([$title, json_encode($content, JSON_UNESCAPED_UNICODE), $sponsorId ?: null, $duration, $isActive ? 1 : 0, $slideId]);
         Audit::record($db, 'presentation.slide_updated', 'presentation_slide', $slideId, $user['id'], (int)$slide['tournament_id']);
         Http::json(['slides' => presentationSlidesPayload($db, (int)$slide['tournament_id'])]);
     }
@@ -2307,7 +2394,7 @@ try {
     }
 
     if ($method === 'GET' && $path === '/api/public/live') {
-        $tournament = $db->query("SELECT * FROM tournaments WHERE status IN ('registration','live') ORDER BY starts_at LIMIT 1")->fetch();
+        $tournament = publicEdition($db);
         if (!$tournament) Http::json(['error' => 'Er is momenteel geen actief toernooi.'], 404);
         $limit = min(25, max(1, (int)$tournament['upcoming_match_count']));
         $upcoming = $db->prepare("SELECT m.id, m.round_number, m.bracket_position, m.scheduled_at, c.name AS court, p1.name AS player_one, p2.name AS player_two
@@ -2328,13 +2415,13 @@ try {
             $featuredMatches->execute([(int)$tournament['id'], $featuredRoundNumber]);
             $featured = ['round_number' => $featuredRoundNumber, 'round_count' => (int)$roundCountStatement->fetchColumn(), 'matches' => $featuredMatches->fetchAll()];
         }
-        Http::json(['tournament' => publicTournament($tournament), 'upcoming_matches' => $upcoming->fetchAll(), 'featured_round' => $featured, 'slides' => presentationSlidesPayload($db, (int)$tournament['id'], true), 'refreshed_at' => gmdate(DATE_ATOM)]);
+        jsonWithEtag(['tournament' => publicTournament($tournament), 'upcoming_matches' => $upcoming->fetchAll(), 'featured_round' => $featured, 'slides' => presentationSlidesPayload($db, (int)$tournament['id'], true)]);
     }
 
     if ($method === 'GET' && $path === '/api/public/tournament-page') {
-        $tournament = $db->query("SELECT * FROM tournaments WHERE status IN ('registration','live','completed') ORDER BY starts_at DESC LIMIT 1")->fetch();
+        $tournament = publicEdition($db);
         if (!$tournament) Http::json(['error' => 'Er is momenteel geen openbaar toernooi.'], 404);
-        Http::json(publicTournamentPagePayload($db, $tournament));
+        jsonWithEtag(publicTournamentPagePayload($db, $tournament));
     }
 
     if ($method === 'POST' && $path === '/api/players/access-link') {

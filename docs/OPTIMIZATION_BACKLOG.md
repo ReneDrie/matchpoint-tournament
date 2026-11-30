@@ -24,9 +24,9 @@ De grootste concrete kansen in de huidige implementatie zijn:
 | Prioriteit                                                               | Onderwerp                                                                                          | Verwachte winst                                                            | Inspanning  | Eerst bewijzen met                                                                  |
 | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------- |
 | P0 ✅ (30 nov 2026, `harden-registration-checkout`)                      | Registratiecapaciteit atomair reserveren en externe betaling buiten de database-transactie brengen | Voorkomt overboeking, lange locks en half afgemaakte registraties          | Hoog        | Gelijktijdigheidstest met de laatste vrije plek en een trage/falende betaalprovider |
-| P0                                                                       | Publieke polling conditioneel en adaptief maken                                                    | Veel minder API-, database- en dataverkeer tijdens het evenement           | Middel      | Payloadgrootte en requests per minuut bij 1, 10 en 50 schermen                      |
+| P0 ✅ (30 nov 2026, `fix-event-day-displays`)                            | Publieke polling conditioneel en adaptief maken                                                    | Veel minder API-, database- en dataverkeer tijdens het evenement           | Middel      | Payloadgrootte en requests per minuut bij 1, 10 en 50 schermen                      |
 | P0 ✅ (30 nov 2026, `harden-staff-security`)                             | `last_seen_at`-writes beperken                                                                     | Minder databasewrites op ieder beheerscherm                                | Laag        | Writes per beheeraanvraag vóór en na de wijziging                                   |
-| P0                                                                       | Event-day offline/read-only cache en herstelgedrag                                                 | Betere continuïteit bij instabiel wifi of hosting                          | Middel/hoog | Netwerkverlies-, refresh- en reconnect-test op telefoon en presentatiescherm        |
+| P0 ✅ (30 nov 2026, `fix-event-day-displays`)                            | Event-day offline/read-only cache en herstelgedrag                                                 | Betere continuïteit bij instabiel wifi of hosting                          | Middel/hoog | Netwerkverlies-, refresh- en reconnect-test op telefoon en presentatiescherm        |
 | P1                                                                       | Beheerdata alleen per scherm laden en bundles per domein splitsen                                  | Snellere eerste beheerweergave en minder persoonsgegevens over de lijn     | Middel      | JS- en JSON-bytes bij openen van elk beheerscherm                                   |
 | P1 (versiecontrole ✅ via `protect-live-bracket`; incrementeel nog open) | Loting incrementeel en met versiecontrole opslaan                                                  | Veel minder writes/data; voorkomt dat twee beheerders elkaar overschrijven | Middel/hoog | 20 snelle wijzigingen en een gelijktijdige-edit-test                                |
 | P1                                                                       | E-mailverzending via een duurzame wachtrij uitvoeren                                               | Geen time-outs; hervatbaar en controleerbaar verzenden                     | Hoog        | Test met 300 ontvangers, providerfouten en retries                                  |
@@ -81,6 +81,12 @@ P0 betekent hier: vóór of tijdens productiegereed maken expliciet beoordelen. 
 - `/presentatie` haalt iedere 5 seconden alle komende wedstrijden, uitgelichte ronde en actieve slides opnieuw op.
 - De API zet voor alle routes globaal `Cache-Control: no-store`.
 - `setInterval` start een nieuwe fetch zonder te controleren of de vorige afgerond is en polling loopt ook door in een verborgen tab.
+
+### Uitgevoerd (30 november 2026, `fix-event-day-displays`)
+
+- Stappen 1 tot en met 3 hieronder: ETag (hash van de JSON) met `304`, sequentiële polling met backoff en jitter, 60 seconden in een verborgen tab. `/presentatie` pollt nu iedere 10 in plaats van 5 seconden.
+- Gemeten in de integratietest (kleine testeditie, 2 spelers en 1 wedstrijd): `/api/public/live` 790 bytes en `/api/public/tournament-page` 1.217 bytes per `200`; een `304` heeft geen body. Per scherm zijn dat 360 verzoeken per uur, die zonder wijzigingen allemaal `304` zijn. Meet de payloads van een volle editie opnieuw op staging.
+- Nog niet gedaan: stappen 4 tot en met 6 (stabiele en vluchtige data splitsen, delta's, cacheheaders voor uploads). De ETag bouwt nog steeds de hele payload op; vervang die door een versie op basis van `updated_at` als metingen dat nodig maken.
 
 ### Aanbevolen volgorde
 
@@ -234,6 +240,14 @@ De browserdebounce en annulering zijn al goed. De backend vraagt echter voor ied
 ## 10. Offline, operationeel beheer en dataminimalisatie
 
 ### Event-day offline
+
+Uitgevoerd (30 november 2026, `fix-event-day-displays`) voor de publieke schermen:
+
+- de laatste publieke feed staat in `localStorage` met tijdstip en ETag;
+- de schermen tonen een verbindingsstatus;
+- een service worker (`public/display-sw.js`) bewaart de app-shell van `/presentatie` en `/toernooi`, zodat herladen zonder netwerk werkt.
+
+De hostweergave volgt in `host-view-resilience`.
 
 - Cache de app-shell en de laatst succesvolle publieke feed in Cache Storage of IndexedDB, zodat een refresh zonder netwerk nog een duidelijke read-only toestand toont.
 - Bewaar tijdstip en versie van de lokale data en toon prominent dat deze verouderd kan zijn.

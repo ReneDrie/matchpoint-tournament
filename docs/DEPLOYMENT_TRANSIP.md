@@ -115,7 +115,8 @@ Er zijn nog geen geplande taken. De changes `scheduled-maintenance`, `email-deli
 ## Nog te bevestigen op TransIP
 
 - **PHP-handler.** `.user.ini` werkt alleen onder PHP-FPM/CGI. Onder mod_php moeten `display_errors`, `upload_max_filesize` en `post_max_size` in het controlepaneel worden gezet. `index.php` zet `display_errors` zelf ook uit.
-- **Uploadlimiet.** Controleer dat een afbeelding van 10 MB wordt geaccepteerd.
+- **Offline schermen.** Open `/tournament/presentatie/` en `/tournament/toernooi/` één keer met netwerk, schakel het netwerk uit en herlaad: de pagina's moeten met de laatste gegevens en een offline melding verschijnen. `display-sw.js` staat in de root van de frontend en valt onder `no-cache`, zodat een nieuwe versie direct wordt opgepakt.
+- **Uploadlimiet.** Controleer dat een afbeelding van 8 MB wordt geaccepteerd en dat een bestand van 12 MB de melding over het maximum van 10 MB geeft. PHP staat 12 MB per bestand en 13 MB per verzoek toe, zodat de API zelf de melding kan geven.
 - **`mod_headers` en `mod_rewrite`** moeten aan staan (standaard bij TransIP).
 - **PHP via SSH.** De CLI-versie moet 8.2 of hoger zijn (`php -v`).
 - **Map buiten `public_html`.** Controleer dat PHP `~/matchpoint` mag lezen (`open_basedir`).

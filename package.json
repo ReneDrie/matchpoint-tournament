@@ -9,7 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "npx serve out",
-    "test": "npm run build:test && node --test tests/rendered-html.test.mjs && php tests/xlsx-export.test.php && php tests/message-types.test.php && php tests/backend-units.test.php",
+    "test": "npm run build:test && node --test tests/rendered-html.test.mjs tests/display-timers.test.mjs && php tests/xlsx-export.test.php && php tests/message-types.test.php && php tests/backend-units.test.php",
     "test:integration": "node --test tests/integration/api.test.mjs",
     "test:all": "npm test && npm run test:integration",
     "lint": "eslint .",

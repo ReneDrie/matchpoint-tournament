@@ -178,6 +178,19 @@ test("pre-renders the public presentation", async () => {
   assert.match(await response.text(), /Live presentatie laden/i);
 });
 
+test("ships the display service worker for offline reloads of the venue screens", async () => {
+  const worker = await readFile(new URL("display-sw.js", outDir), "utf8");
+  assert.match(worker, /DISPLAY_PAGES = \["presentatie\/", "toernooi\/"\]/);
+  // API data is never cached by the worker; only build files, the two pages and uploads.
+  assert.doesNotMatch(worker, /api\/public/);
+  const hook = await readFile(new URL("../app/components/shared/useDisplayServiceWorker.ts", import.meta.url), "utf8");
+  assert.match(hook, /display-sw\.js/);
+  for (const file of ["LivePresentation/LivePresentation.hooks.ts", "PublicTournament/PublicTournament.hooks.ts"]) {
+    const source = await readFile(new URL(`../app/components/${file}`, import.meta.url), "utf8");
+    assert.match(source, /useDisplayServiceWorker\(\)/);
+  }
+});
+
 test("pre-renders the public tournament page", async () => {
   const response = await render("/toernooi");
   assert.equal(response.status, 200);
@@ -281,7 +294,7 @@ test("keeps registration configuration and validation wired to the API", async (
   assert.match(drawHooks, /\/draw\/publish/);
   assert.match(matchHooks, /\/matches\/\$\{selected\.match\.id\}\/\$\{path\}/);
   assert.match(matchHooks, /expected_winner_id: selected\.match\.winner_id/);
-  assert.match(matchHooks, /usePolling\(/);
+  assert.match(matchHooks, /usePolledResource</);
   assert.match(drawHooks, /\/draw\/reset/);
   assert.match(scheduleHooks, /\/schedule\/plan/);
   assert.match(scheduleHooks, /\/schedule\/swap/);

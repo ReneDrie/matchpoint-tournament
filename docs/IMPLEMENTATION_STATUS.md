@@ -4,7 +4,7 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Beheer en accounts gehard (OpenSpec-change `harden-staff-security`)
+**Laatste afgeronde feature:** Wedstrijddagschermen hersteld (OpenSpec-change `fix-event-day-displays`)
 
 ## Statuslegenda
 
@@ -14,9 +14,9 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 ## Huidige volgende stap
 
-### `fix-event-day-displays`, en staging op TransIP zodra de gegevens er zijn
+### `production-operations`, en staging op TransIP zodra de gegevens er zijn
 
-Beheer en accounts zijn gehard (`harden-staff-security`, backlog P0 #3). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `fix-event-day-displays` (backlog P0 #2 en #4). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's.
+De schermen voor de wedstrijddag zijn hersteld (`fix-event-day-displays`, backlog P0 #2 en #4). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `production-operations`. Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
 
 ## 0. Technische basis en beheerinterface
 
@@ -150,12 +150,17 @@ Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `match
 - ✅ Beheereditor met live schermpreview.
 
 - ✅ Slide-editor met volgorde en actieve/inactieve status.
-- ✅ Fullscreen JPG, PNG en WebP upload met `object-fit: contain`.
+- ✅ Fullscreen JPG, PNG en WebP upload met `object-fit: contain`, tot 10 MB; grotere bestanden krijgen een duidelijke melding (413).
+- ✅ Nieuwe slides krijgen de standaardduur uit de instellingen; wijzigen past alleen de meegestuurde velden aan.
+- ✅ Sponsorslides alleen met een actieve sponsor van dezelfde editie; slides van een gedeactiveerde sponsor verdwijnen van het scherm.
 - ✅ Sponsor- en customslides.
 - ✅ Komende-wedstrijden- en ronde-aankondigingsslides.
 - ✅ Instelbare duur per slide.
 - ✅ Publieke fullscreen presentatieroute `/presentatie`.
-- ✅ Automatisch verversen iedere vijf seconden, offline fallback en “laatst bijgewerkt”.
+- ✅ Slideshow loopt eindeloos door, elke slide met zijn eigen duur (ook bij gelijke duur).
+- ✅ Verversen iedere 10 seconden zonder overlappende verzoeken, met ETag/304, backoff bij fouten en langzamer in een verborgen tab.
+- ✅ Verbindingsstatus en “laatst bijgewerkt” zichtbaar; bij offline blijft de laatste stand staan.
+- ✅ Laatste stand bewaard in de browser, en een service worker houdt `/presentatie` en `/toernooi` laadbaar zonder netwerk. Een scherm moet daarvoor één keer online geopend zijn.
 
 ## 4B. Publieke toernooipagina
 
@@ -165,7 +170,9 @@ Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `match
 - ✅ Automatisch bijgewerkt uitslagenoverzicht.
 - ✅ Alleen publieke spelersgegevens; geen e-mailadressen, telefoonnummers of geboortedata.
 - ✅ Zichtbare sponsors met pakketniveau, logo en optionele websitelink.
-- ✅ Automatisch verversen iedere tien seconden met offline fallback.
+- ✅ Automatisch verversen iedere tien seconden met ETag/304, verbindingsstatus, “laatst bijgewerkt” en offline melding.
+- ✅ `/toernooi`, `/presentatie` en de inschrijfpagina tonen altijd dezelfde editie.
+- ✅ Laatste stand bewaard in de browser; de pagina laadt ook zonder netwerk (service worker).
 
 ## 5. Productieklaar maken
 
