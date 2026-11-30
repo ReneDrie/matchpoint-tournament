@@ -58,7 +58,7 @@ Open daarna `http://localhost:18088/tournament/`. Bouw na het proefdraaien opnie
 3. Kopieer `~/matchpoint/.env.example` naar `~/matchpoint/.env` en vul in: de drie adressen, `DB_*`, `MOLLIE_API_KEY`, `BREVO_API_KEY` en de Spotify-sleutels. Laat `APP_ENV=production`, `APP_BASE_PATH=/tournament` en `COOKIE_PATH=/tournament` staan. Zet de rechten op `600`.
 4. Upload `release/public_html/tournament/` naar `public_html/tournament/`.
 5. Kopieer `api/app-root.example.php` naar `api/app-root.php` en zet er het volledige pad naar `~/matchpoint` in.
-6. Maak `api/uploads/sponsors` en `api/uploads/presentation` schrijfbaar voor PHP. Controleer dat `api/uploads/.htaccess` is meegekomen: die zorgt dat logo's niet als script kunnen draaien. Bij een bestaande installatie controleer je oude logo's met `php ~/matchpoint/bin/revalidate-logos.php ~/domains/<domein>/public_html/tournament/api/uploads/sponsors`.
+6. Maak `api/uploads/sponsors` en `api/uploads/presentation` schrijfbaar voor PHP. Controleer dat `api/uploads/.htaccess` is meegekomen: die zorgt dat logo's niet als script kunnen draaien. Bij een bestaande installatie controleer je oude logo's met `php ~/matchpoint/bin/revalidate-logos.php ~/domains/<domein>/public_html/tournament/api/uploads/sponsors`. Maak ook `~/matchpoint/logs` aan voor het verzoeklog (`REQUEST_LOG_PATH` in `.env`).
 7. Maak het schema aan via SSH:
 
    ```bash
@@ -120,3 +120,8 @@ Er zijn nog geen geplande taken. De changes `scheduled-maintenance`, `email-deli
 - **`mod_headers` en `mod_rewrite`** moeten aan staan (standaard bij TransIP).
 - **PHP via SSH.** De CLI-versie moet 8.2 of hoger zijn (`php -v`).
 - **Map buiten `public_html`.** Controleer dat PHP `~/matchpoint` mag lezen (`open_basedir`).
+
+## Backups en controle
+
+- Plan `bin/backup.sh` dagelijks als cronjob; commando en terugzetten staan in `docs/RUNBOOK_EVENT_DAY.md` (Backups).
+- Loop na de installatie `docs/STAGING_CHECKLIST.md` door.

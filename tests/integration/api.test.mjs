@@ -959,6 +959,54 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       },
     );
 
+    await t.test("waitlist: an invitation reserves the freed seat for the invitee until they register", async () => {
+      sql("DELETE FROM rate_limits");
+      const admin = await login(adminCredentials);
+      const email = "invitee@matchpoint.test";
+      await fillEditionOne(0);
+      try {
+        const joined = await request("/api/waitlist", { method: "POST", json: { name: "Invited Player", email } });
+        assert.equal(joined.response.status, 202);
+        const entryId = sql(`SELECT id FROM waitlist_entries WHERE email = '${email}'`);
+        const invite = () =>
+          request(`/api/admin/waitlist/${entryId}/invite`, { method: "POST", cookie: admin.cookie, csrf: admin.csrf });
+
+        // No free seat yet: nothing to reserve.
+        assert.equal((await invite()).response.status, 409);
+
+        emptyEditionOne();
+        await fillEditionOne(1);
+        const invited = await invite();
+        assert.equal(invited.response.status, 200, JSON.stringify(invited.payload));
+        const token = linkToken(lastMail("waitlist_invitation", email), "uitnodiging");
+        assert.equal(token?.length, 64);
+
+        // The freed seat is held for the invitee: the public cannot take it.
+        assert.equal((await request("/api/public/tournament")).payload.tournament.public_spots_available, 0);
+        const stranger = await register("stranger@matchpoint.test");
+        assert.notEqual(stranger.response.status, 201, JSON.stringify(stranger.payload));
+
+        const check = await request(`/api/waitlist/invitation?token=${token}`);
+        assert.equal(check.response.status, 200);
+        assert.equal(check.payload.invitation.email, email);
+        const wrongEmail = await register("someone-else@matchpoint.test", { invitation_token: token });
+        assert.equal(wrongEmail.response.status, 410);
+
+        const registered = await register(email, { name: "Invited Player", invitation_token: token });
+        assert.equal(registered.response.status, 201, JSON.stringify(registered.payload));
+        assert.match(registered.payload.checkout_url, /payment_id=/);
+        assert.equal(sql(`SELECT status FROM waitlist_entries WHERE id = ${entryId}`), "registered");
+        assert.equal((await request(`/api/waitlist/invitation?token=${token}`)).response.status, 410);
+      } finally {
+        sql(
+          `DELETE FROM payments WHERE player_id IN (SELECT id FROM players WHERE email IN ('${email}', 'stranger@matchpoint.test'))`,
+        );
+        sql(`DELETE FROM players WHERE email IN ('${email}', 'stranger@matchpoint.test')`);
+        sql(`DELETE FROM waitlist_entries WHERE email = '${email}'`);
+        emptyEditionOne();
+      }
+    });
+
     await t.test("bracket: publishes, advances byes and winners", async () => {
       sql("DELETE FROM rate_limits");
       const players = setUpBracketEdition();
@@ -1980,6 +2028,57 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       assert.doesNotMatch(report.output, new RegExp(`ONVEILIG\\s+${logoPath.split("/").pop()}`));
       compose("exec", "-T", "api-test", "rm", "-f", "public/uploads/sponsors/planted-unsafe.svg", `public${logoPath}`);
       sql(`DELETE FROM sponsors WHERE id = ${sponsorId}`);
+    });
+
+    await t.test("request log: one line per request with timings, and no personal data", async () => {
+      sql("DELETE FROM rate_limits");
+      const readLog = () =>
+        compose("exec", "-T", "api-test", "cat", "/tmp/matchpoint-requests.log")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+
+      const health = await fetch(`${apiUrl}/api/health`, { headers: { "X-Request-Id": "it-request-log-0001" } });
+      assert.equal(health.headers.get("x-request-id"), "it-request-log-0001");
+      const healthBody = await health.text();
+      const line = readLog().find((entry) => entry.id === "it-request-log-0001");
+      assert.ok(line, "log line for the request");
+      assert.deepEqual(Object.keys(line).sort(), ["bytes", "id", "method", "ms", "route", "status", "ts"]);
+      assert.equal(line.method, "GET");
+      assert.equal(line.route, "/api/health");
+      assert.equal(line.status, 200);
+      assert.equal(line.bytes, Buffer.byteLength(healthBody));
+      assert.ok(line.ms >= 0);
+
+      // A generated id when none (or an unusable one) is sent.
+      const generated = await fetch(`${apiUrl}/api/health`, { headers: { "X-Request-Id": "bad id <script>" } });
+      await generated.text();
+      assert.match(generated.headers.get("x-request-id") ?? "", /^[0-9a-f]{16}$/);
+
+      // Personal data in the body, the query string or the path never reaches the log.
+      const registration = await fetch(`${apiUrl}/api/registrations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Request-Id": "it-request-log-0002" },
+        body: JSON.stringify(registrationBody("logged-person@matchpoint.test")),
+      });
+      await registration.text();
+      await (await fetch(`${apiUrl}/api/admin/players/42?email=query-person@matchpoint.test`)).text();
+      await (await fetch(`${apiUrl}/api/players/path-person@matchpoint.test`)).text();
+
+      const entries = readLog();
+      const paid = entries.find((entry) => entry.id === "it-request-log-0002");
+      assert.equal(paid.route, "/api/registrations");
+      assert.equal(paid.status, 201);
+      assert.ok(paid.services?.mollie >= 0, "Mollie time is recorded separately");
+      assert.ok(entries.some((entry) => entry.route === "/api/admin/players/{id}" && entry.status === 401));
+      assert.ok(entries.some((entry) => entry.route === "/api/players/{x}"));
+      const raw = compose("exec", "-T", "api-test", "cat", "/tmp/matchpoint-requests.log");
+      assert.doesNotMatch(raw, /@|person|token|mpt_session/i);
+
+      sql(
+        "DELETE FROM payments WHERE player_id IN (SELECT id FROM players WHERE email = 'logged-person@matchpoint.test')",
+      );
+      sql("DELETE FROM players WHERE email = 'logged-person@matchpoint.test'");
     });
 
     await t.test("requires CSRF for logout and revokes the session", async () => {

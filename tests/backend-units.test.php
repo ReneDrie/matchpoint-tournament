@@ -3,13 +3,14 @@
 declare(strict_types=1);
 
 // Unit tests for the small backend helpers that need no database.
-foreach (['Env', 'Urls', 'Migrations', 'Http', 'Auth', 'Csv', 'SvgSanitizer'] as $class) require dirname(__DIR__) . "/backend/src/{$class}.php";
+foreach (['Env', 'Urls', 'Migrations', 'Http', 'Auth', 'Csv', 'SvgSanitizer', 'RequestLog'] as $class) require dirname(__DIR__) . "/backend/src/{$class}.php";
 
 use Matchpoint\Auth;
 use Matchpoint\Csv;
 use Matchpoint\Env;
 use Matchpoint\Http;
 use Matchpoint\Migrations;
+use Matchpoint\RequestLog;
 use Matchpoint\SvgSanitizer;
 use Matchpoint\Urls;
 
@@ -155,6 +156,12 @@ $_SERVER['HTTP_X_FORWARDED_FOR'] = 'not-an-ip';
 $same('10.0.0.2', Http::ip(), 'garbage X-Forwarded-For falls back to the proxy');
 putenv('TRUSTED_PROXIES');
 unset($_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_X_FORWARDED_FOR']);
+
+// Request log routes are patterns: numbers become {id}, anything unexpected becomes {x}.
+$same('/api/admin/players/{id}/check-in', RequestLog::route('/api/admin/players/12/check-in'), 'route with id');
+$same('/api/players/{x}', RequestLog::route('/api/players/someone@example.nl'), 'route with an email');
+$same('/api/{x}/{x}', RequestLog::route('/api/%3Cscript%3E/' . str_repeat('a', 60)), 'odd and long segments');
+$same('/api/public/tournament-page', RequestLog::route('/api/public/tournament-page'), 'plain route');
 
 if ($failures) {
     fwrite(STDERR, implode("\n", $failures) . "\n");

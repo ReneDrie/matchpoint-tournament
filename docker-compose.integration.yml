@@ -20,6 +20,7 @@ services:
       MOLLIE_FAKE_GET_STATUS: paid
       BREVO_API_KEY: ""
       MAIL_OUTBOX_PATH: /tmp/matchpoint-mail-outbox.jsonl
+      REQUEST_LOG_PATH: /tmp/matchpoint-requests.log
       # Test-only fake Mollie controls and call log (see PaymentGateway).
       MOLLIE_FAKE_CONTROL_PATH: /tmp/matchpoint-fake-mollie.json
       MOLLIE_FAKE_LOG_PATH: /tmp/matchpoint-fake-mollie.jsonl

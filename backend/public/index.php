@@ -10,6 +10,7 @@ use Matchpoint\Http;
 use Matchpoint\Mail;
 use Matchpoint\PaymentGateway;
 use Matchpoint\RateLimiter;
+use Matchpoint\RequestLog;
 use Matchpoint\SvgSanitizer;
 use Matchpoint\Urls;
 use Matchpoint\Xlsx;
@@ -24,7 +25,7 @@ header('Access-Control-Allow-Origin: ' . Urls::frontendOrigin());
 header('Vary: Origin');
 header('Access-Control-Allow-Credentials: true');
 header('Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token, If-None-Match');
-header('Access-Control-Expose-Headers: ETag');
+header('Access-Control-Expose-Headers: ETag, X-Request-Id');
 header('Access-Control-Max-Age: 600');
 header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
 header('Cache-Control: no-store');
@@ -42,6 +43,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
 $basePath = rtrim(getenv('APP_BASE_PATH') ?: '', '/');
 if ($basePath !== '' && str_starts_with($path, $basePath)) $path = substr($path, strlen($basePath)) ?: '/';
+RequestLog::start($method, $path);
 
 function publicTournament(array $row): array
 {
@@ -106,7 +108,7 @@ function spotifyRequest(string $url, array $options = []): array
         $curlOptions[CURLOPT_POSTFIELDS] = $options['body'] ?? '';
     }
     curl_setopt_array($handle, $curlOptions);
-    $body = curl_exec($handle);
+    $body = RequestLog::measure('spotify', static fn() => curl_exec($handle));
     $status = (int)curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
     $error = curl_error($handle);
     curl_close($handle);
@@ -530,7 +532,7 @@ function sendTransactionalEmail(PDO $db, ?int $tournamentId, ?int $userId, strin
             'htmlContent' => '<div style="margin:0;background:#f5f1f5;padding:32px;font-family:Arial,sans-serif;color:#2b1f2c"><div style="max-width:620px;margin:auto;background:#fff;border-radius:14px;overflow:hidden"><div style="height:10px;background:#ff0065"></div><div style="padding:30px"><p style="margin:0 0 24px;color:#400046;font-weight:800;letter-spacing:1px">MATCHPOINT TOURNAMENT</p>' . $html . '<p style="margin:30px 0 0;padding-top:20px;border-top:1px solid #eee;color:#756d76;font-size:12px">TVA Arkel · Hoefpad 5, 4241 DT Arkel</p></div></div></div>',
         ], JSON_THROW_ON_ERROR);
         $context = stream_context_create(['http' => ['method' => 'POST', 'header' => "Content-Type: application/json\r\napi-key: {$apiKey}\r\n", 'content' => $payload, 'timeout' => 10, 'ignore_errors' => true]]);
-        $response = @file_get_contents('https://api.brevo.com/v3/smtp/email', false, $context);
+        $response = RequestLog::measure('brevo', static fn() => @file_get_contents('https://api.brevo.com/v3/smtp/email', false, $context));
         $result = $response ? json_decode($response, true) : null;
         if (is_array($result) && isset($result['messageId'])) { $status = 'sent'; $providerId = (string)$result['messageId']; }
         else $status = 'failed';
