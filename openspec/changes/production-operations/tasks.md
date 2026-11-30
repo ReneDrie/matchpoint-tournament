@@ -2,7 +2,7 @@
 
 ## 1. CI
 
-- [ ] 1.1 Add `.github/workflows/ci.yml` with check and integration jobs; verify a green run on a branch
+- [x] 1.1 Add `.github/workflows/ci.yml` with check and integration jobs; verify a green run on a branch
 - [x] 1.2 Add a frontend unit test runner (Vitest with jsdom) and an `npm run test:unit` script included in `npm test`; verify with one hook test using fake timers
 
 ## 2. Test coverage
