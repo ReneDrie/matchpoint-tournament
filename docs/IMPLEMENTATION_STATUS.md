@@ -1,10 +1,12 @@
 # Matchpoint Tournament — implementatiestatus
 
-Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na iedere afgeronde feature bij, samen met de relevante tests en database-migraties.
+Dit document is het voortgangslogboek. Wat het systeem moet doen staat in de OpenSpec-specificaties (`openspec/specs/`); het werk dat nog openstaat staat als change in `openspec/changes/` (`openspec list`). Elk open punt hieronder noemt de change die het oplost. Werk dit document na iedere afgeronde change bij.
+
+Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zijn gecorrigeerd: ✅ betekent hieronder werkend en getest, 🟡 gedeeltelijk, ⬜ nog niet gebouwd.
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Wedstrijddagschermen hersteld (OpenSpec-change `fix-event-day-displays`)
+**Laatste afgeronde feature:** Beheer en bewaking voor productie (OpenSpec-change `production-operations`)
 
 ## Statuslegenda
 
@@ -14,9 +16,9 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 ## Huidige volgende stap
 
-### `production-operations`, en staging op TransIP zodra de gegevens er zijn
+### `host-view-resilience` en `scheduled-maintenance`, en staging op TransIP zodra de gegevens er zijn
 
-De schermen voor de wedstrijddag zijn hersteld (`fix-event-day-displays`, backlog P0 #2 en #4). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `production-operations`. Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
+CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De volgende changes in `docs/OPENSPEC_GAP_ANALYSIS.md` zijn `host-view-resilience` en `scheduled-maintenance`. Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
 
 ## 0. Technische basis en beheerinterface
 
@@ -27,7 +29,7 @@ De schermen voor de wedstrijddag zijn hersteld (`fix-event-day-displays`, backlo
 - ✅ Componenten per domein met componentgebonden hookbestanden.
 - ✅ Grotere typografie, ruimere interface en responsive basis.
 - ✅ Administrator- en Host-autorisatie in frontend en API.
-- ✅ GitHub-repository en doorlopende commits op `main`.
+- ✅ GitHub-repository; iedere change op een eigen branch met een pull request, en CI (GitHub Actions) bij iedere push.
 
 ## 1. Foundation en betaalde inschrijving
 
@@ -51,18 +53,21 @@ De schermen voor de wedstrijddag zijn hersteld (`fix-event-day-displays`, backlo
 - ✅ Host-accountbeheer met uitnodigen, activeren, deactiveren en sessies intrekken.
 - ✅ Rate limiting op gevoelige publieke acties.
 
-### Nog nodig
+### Ook afgerond, met kanttekeningen
 
-- ✅ Mollie-testbetaling end-to-end doorlopen met echte testkey.
+- 🟡 Mollie-betaalflow end-to-end getest met een nagebootste Mollie in de integratietests. Een betaling met de echte testkey staat op `docs/STAGING_CHECKLIST.md`.
 - ✅ Veilige bevestigingspagina met actuele Mollie-status, oplopende polling, pauze in verborgen tabbladen en een knop “Status nu controleren”.
-- ✅ Idempotente webhook/statusverwerking en betaalbevestigingsmail via Brevo.
+- ✅ Idempotente webhook/statusverwerking.
+- 🟡 Betaalbevestigingsmail en andere mails gaan via Brevo als de key is ingesteld. Zonder key of na een fout blijft een mail in de wachtrij staan en wordt hij nooit verstuurd (`email-delivery-queue`).
 - ✅ Wachtlijstformulier, dashboardbeheer, plekreservering en veilige uitnodigingslink.
-- ✅ Uitnodigingsmail wordt via Brevo verzonden of zonder key veilig in de lokale mailwachtrij gezet.
+- 🟡 Uitnodigingsmail via Brevo; dezelfde kanttekening over de wachtrij (`email-delivery-queue`).
 - ✅ Beveiligde, eenmalige e-maillinks met 30 minuten geldigheid en speler-selfservice. De linkaanvraag gaf tot 30 november 2026 een 500 voor bekende adressen; nu altijd 202, alleen voor de actuele editie en met voorkeur voor de bevestigde inschrijving.
 - ✅ Wachtlijstaanmelding geeft voor nieuwe en bestaande adressen hetzelfde antwoord en toont geen positie meer.
 - ✅ Berichtenlogboek bevat geen tokens of links meer; berichttypen worden in de applicatie gecontroleerd (`Mail::MESSAGE_TYPES`).
 - ✅ Spotify-zoekresultaten suggereren, gekozen track opslaan en veilig terugvallen op vrije tekst.
 - ✅ Wachtwoord vergeten/herstellen voor staff met enumeratiebestendige aanvraag, eenmalige link en sessie-intrekking.
+- ⬜ Meerdere edities: er is nog geen manier om een editie aan te maken, beheerroutes vallen terug op editie 1 en de privacy- en voorwaardenversie staan op `draft-1` (`tournament-editions`).
+- ⬜ Achtergrondtaken: gemiste Mollie-webhooks, verlopen reserveringen en wachtlijstuitnodigingen worden pas bijgewerkt als iemand de pagina opent (`scheduled-maintenance`).
 
 Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired` en `refund_required`, betaalvelden (`idempotency_key`, `checkout_url`, `last_checked_at`) en de unieke sleutel op actieve inschrijvingen toe. `010_staff_password_resets.sql` voegt reset-tokens en het e-mailberichttype voor staff-wachtwoordherstel toe. `011_email_log_hardening.sql` maakt `email_messages.message_type` een VARCHAR(40) en verwijdert eerder gelogde links onomkeerbaar uit `metadata_json`; deze migratie moet ook op de lokale ontwikkeldatabase worden toegepast.
 
@@ -71,11 +76,11 @@ Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired
 ### Afgerond
 
 - ✅ Deelnemersoverzicht met zoeken en statusfilter.
-- ✅ Deelnemers handmatig toevoegen zonder betaalflow.
+- 🟡 Deelnemers handmatig toevoegen zonder betaalflow. Daarbij telt alleen het aantal betaalde spelers mee, niet de lopende reserveringen, wachtlijstuitnodigingen en sponsorplekken (`fix-crm-consistency`).
 - ✅ Deelnemers als betaald sponsorpakket-speler toevoegen.
 - ✅ Deelnemersgegevens en deelnamestatus wijzigen.
 - ✅ Spelers aan sponsors koppelen.
-- ✅ Deelnemers in- en uitchecken voor Administrator en Host.
+- 🟡 Deelnemers in- en uitchecken voor Administrator en Host. Ook geannuleerde en onbetaalde spelers kunnen nog worden ingecheckt (`fix-crm-consistency`).
 - ✅ CSV-export van deelnemers.
 - ✅ Sponsor toevoegen en wijzigen.
 - ✅ Hoofdsponsor- en Subsponsor-niveaus.
@@ -88,14 +93,16 @@ Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired
 - ✅ Baan toevoegen, wijzigen, activeren, automatisch opslaan en verwijderen.
 - ✅ Auditregistratie voor belangrijke mutaties in de API.
 
-### Nog nodig
+### Ook afgerond, en wat nog openstaat
 
-- 🟡 Een annulering of terugbetaling is als status wijzigbaar, maar nog niet gekoppeld aan een echte Mollie-refund.
+- 🟡 Een annulering of terugbetaling is als status wijzigbaar, maar nog niet gekoppeld aan een echte Mollie-refund (`mollie-refunds`).
 - ✅ Sponsorlogo veilig als SVG uploaden, vervangen en tonen.
 - ✅ Wachtlijst beheren vanuit het dashboard, inclusief uitnodigen en verwijderen.
-- ✅ Handmatige e-mail aan gefilterde, geselecteerde of alle deelnemers, inclusief voorbeeld en verzendhistorie.
+- 🟡 Handmatige e-mail aan gefilterde, geselecteerde of alle deelnemers, inclusief voorbeeld en verzendhistorie. De server stuurt naar alle geselecteerde spelers, ook als die buiten het filter vallen of geannuleerd zijn; grote verzendingen kunnen halverwege stoppen (`fix-crm-consistency`, `email-delivery-queue`).
 - ✅ Auditlog zichtbaar voor Administrators, met filters op actie, datum en entiteit, detailweergave en paginering.
-- ✅ Excel-export naast CSV, met filters, vaste kopregel, getypeerde datums en veilige tekstvelden.
+- ✅ Excel-export naast CSV, met vaste kopregel, getypeerde datums en veilige tekstvelden. De export bevat altijd de hele editie; filteren kan nog niet.
+- ⬜ Dagelijkse samenvattingsmail: de instellingen bestaan, maar er wordt niets verstuurd (`email-delivery-queue`).
+- ⬜ Toestemming bij handmatig toegevoegde spelers, sponsor verwijderen, websitecontrole en factuurbedrag per sponsor, en echte cijfers op het beheeroverzicht (`fix-crm-consistency`).
 
 ## 3. Loting, wedstrijden en planning
 
@@ -119,27 +126,16 @@ Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired
 - ✅ Winnaarinvoer controleert de stand die de gebruiker zag: een verouderd scherm krijgt een melding in plaats van een stille correctie. Het wedstrijdoverzicht ververst elke 10 seconden.
 - ✅ Uitslag wissen en walkover vastleggen (ook zichtbaar op `/toernooi`); afmelden na publicatie markeert de eerstvolgende wedstrijd, afmelden in concept maakt de positie vrij.
 - ✅ Uitslagen alleen bij een gepubliceerde loting en een niet-afgerond toernooi; inschrijfdeadline kan niet na de start liggen.
-- ✅ “Plan nu” verdeelt iedere ronde in twee helften over twee gekozen banen.
+- 🟡 “Plan nu” verdeelt iedere ronde in twee helften over twee gekozen banen. Byes krijgen nog baantijd, iedere ronde begint op de starttijd van het toernooi en de pauzecadans begint per ronde opnieuw (`improve-schedule-planning`).
 - ✅ Standaardduur per ronde wordt toegepast en is per wedstrijd aanpasbaar.
 - ✅ Automatische gezamenlijke pauze volgens de ingestelde 30/5-minutencadans.
 - ✅ Vrije onderdelen zoals prijsuitreiking en baanonderhoud toevoegen en wijzigen.
 - ✅ Wedstrijden en baangebonden onderdelen kunnen onderling worden versleept.
-- ✅ Conflicten voor banen en bekende spelers worden direct zichtbaar gemaakt.
+- 🟡 Conflicten voor banen en bekende spelers worden direct zichtbaar gemaakt. Een wedstrijd tijdens een pauze of vóór het einde van de voorafgaande wedstrijd wordt nog niet gemeld, en slepen werkt slecht op tablets (`improve-schedule-planning`).
 
 Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `matches.result_type` toe.
 
-- 🟡 Configureerbare wedstrijdduur, kwartfinaleduur en pauzecadans bestaan.
-
-### Nog nodig
-
-- ✅ Automatische aanmaak van acht knock-outrondes voor 256 spelers.
-- ✅ Eén-tap winnaarselectie met bevestiging.
-- ✅ Winnaar automatisch naar de volgende ronde doorzetten.
-- ✅ Correctie/undo door Host en Administrator.
-- ✅ Snelle responsive hostweergave.
-- ✅ “Plan nu”-flow per helft van een ronde en per baan.
-- ✅ Sleepbare wedstrijden, pauzes en vrije programmaonderdelen.
-- ✅ Automatische pauzesuggesties en conflictcontrole.
+- ⬜ Verbindingsindicator en alleen-lezen offline stand voor de hostweergave (`host-view-resilience`).
 
 ## 4. Presentatiemodus
 
@@ -186,13 +182,15 @@ Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `match
 - ✅ Migratierunner (`bin/migrate.php`) met `schema_migrations`, baseline en schemavergelijking (`bin/schema-diff.php`).
 - ✅ `npm run release` en een lokale TransIP-proefopstelling; procedure in `docs/DEPLOYMENT_TRANSIP.md`.
 
-### Nog nodig
+### Stand van zaken
 
 - ✅ Geautomatiseerde integratietests voor registratiecapaciteit, betaling, webhook-idempotentie, rollen, CSRF en sessie-intrekking.
 - ✅ Geautomatiseerde integratietests voor inlog- en herstellimieten, accountbeheer, sessies, Host-gegevens, export en SVG-uploads.
 - ✅ Geautomatiseerde integratietests voor bracketprogressie: publicatie, byes, doorstroming, correctie met impact, verouderde tik, wissen, walkover, afmelden, reset en vergrendeling.
-- ⬜ Back-up- en herstelprocedure.
-- ⬜ Privacyretentie en anonimisatietaak activeren.
+- ✅ Back-up en herstel: `bin/backup.sh` (database en uploads, 14 dagelijkse en 8 wekelijkse sets) en `bin/restore.sh`; de hersteloefening `deploy/rehearsal/backup-restore-drill.sh` draait in CI. Nog te kiezen: de externe opslag (`BACKUP_SYNC_COMMAND`).
+- ✅ CI met GitHub Actions: lint, types, unittests (Vitest en PHP), integratietests en de hersteloefening.
+- ✅ Verzoeklog: één regel per verzoek met route, status, duur, bytes en correlatie-id, en aparte tijden voor Mollie, Brevo en Spotify; zonder persoonsgegevens.
+- ⬜ Privacyretentie en anonimisatietaak activeren (`privacy-retention`).
 - 🟡 Securityreview. De bevindingen uit de audit van november 2026 zijn opgelost:
   - inloglimiet op het genormaliseerde e-mailadres, plus per account (20 per uur) en per IP (50 per uur); onbekende accounts kosten even veel rekentijd;
   - limieten tellen atomair; `X-Forwarded-For` telt alleen achter een proxy uit `TRUSTED_PROXIES`;
@@ -205,23 +203,35 @@ Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `match
 
   Nog open: een externe review vóór livegang, en 2FA (bewust buiten scope).
 
-- ⬜ Draaiboek voor de wedstrijddag.
-- 🟡 Staging onder `/tournament` op TransIP: procedure en release staan klaar en zijn lokaal doorlopen; uitvoeren op het echte account wacht op de TransIP-gegevens.
-- ⬜ Productieconfiguratie voor Mollie, Brevo, HTTPS en database.
+- 🟡 Draaiboek voor de wedstrijddag: `docs/RUNBOOK_EVENT_DAY.md`. Nog doen: de proefronde met een Host en de contactgegevens invullen.
+- 🟡 Staging onder `/tournament` op TransIP: procedure, release en de acceptatiechecklist (`docs/STAGING_CHECKLIST.md`) staan klaar en zijn lokaal doorlopen; uitvoeren op het echte account wacht op de TransIP-gegevens.
+- ⬜ Productieconfiguratie voor Mollie, Brevo, HTTPS en database (zelfde checklist, met de echte gegevens).
 
 ## Nog aan te leveren voor productie
 
 - Juridische entiteit en Mollie-accountgegevens.
 - Definitieve privacyverklaring en toernooivoorwaarden.
 - Brevo API-key en geverifieerde afzender/domein.
-- TransIP databasegegevens en stagingomgeving.
+- TransIP databasegegevens en stagingomgeving, inclusief de PHP-handler, het toegestane cron-interval en of `.user.ini` werkt.
+- Externe opslag voor backups.
+- Of namen van betalers 7 jaar bewaard moeten worden voor de boekhouding (`privacy-retention`).
 
 ## Werkwijze voor volgende stappen
 
 Na iedere afgeronde implementatiestap:
 
-1. Werk de betreffende checklist hierboven bij.
-2. Zet de nieuwe eerstvolgende stap bovenaan.
+1. Vink de taken van de OpenSpec-change af en noteer afwijkingen in de `design.md` van die change.
+2. Werk de betreffende checklist hierboven bij en zet de nieuwe eerstvolgende stap bovenaan.
 3. Noteer relevante migraties of productieafhankelijkheden.
-4. Draai build, lint en tests.
-5. Commit en push de wijziging samen met de bijgewerkte status.
+4. Draai `npm run check`, `npm test` en `npm run test:integration`; CI doet hetzelfde bij de push.
+5. Commit op een eigen branch en open een pull request.
+
+## Werkvoorraad (OpenSpec)
+
+In de aanbevolen volgorde (`docs/OPENSPEC_GAP_ANALYSIS.md`):
+
+1. `host-view-resilience` en `scheduled-maintenance`
+2. `fix-crm-consistency`, `improve-schedule-planning`, `email-delivery-queue`
+3. `privacy-retention`, `mollie-refunds`, `tournament-editions` (wachten deels op de productiegegevens hierboven)
+
+Nog open in afgeronde changes: `transip-static-deployment` taak 4.3 (staging op TransIP) en in `production-operations` de proefronde, de stagingchecklist en de review van dit document.

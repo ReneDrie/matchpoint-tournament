@@ -47,9 +47,13 @@ Het project gebruikt ESLint voor React/TypeScript-codekwaliteit en Prettier voor
 npm run check       # ESLint, opmaak en TypeScript controleren
 npm run lint:fix    # automatisch herstelbare ESLint-regels toepassen
 npm run format      # alle ondersteunde bestanden formatteren
-npm run test:integration # geïsoleerde API/MySQL-tests voor betaling en autorisatie
+npm test            # build, gerenderde pagina's, frontend-unittests (Vitest) en PHP-unittests
+npm run test:unit   # alleen de frontend-unittests (hooks en timers, naast de componenten: *.test.ts)
+npm run test:integration # geïsoleerde API/MySQL-tests (Docker)
 npm run test:all    # reguliere en integratietests
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) draait bij iedere push en pull request `npm run check`, `npm test`, de integratietests en de hersteloefening (`deploy/rehearsal/backup-restore-drill.sh`).
 
 De integratietests gebruiken `docker-compose.integration.yml`, bouwen een geïsoleerde testdatabase op en ruimen die na afloop weer op. De fake betaalprovider is technisch afgeschermd en kan uitsluitend met `APP_ENV=testing` worden geactiveerd. Hetzelfde geldt voor `MAIL_OUTBOX_PATH`, waarmee de tests uitgaande mails (inclusief links) kunnen uitlezen.
 
@@ -64,6 +68,15 @@ docker compose up --build
 ```
 
 The API is available at `http://localhost:8080/api/health` and MySQL at port `3306`. The Docker build installs the official Mollie PHP client and initializes the schema automatically on a new database volume.
+
+There is no seeded account. Create the first Administrator yourself, and apply new migrations to an existing database volume:
+
+```bash
+docker compose exec api php bin/create-admin.php you@example.nl "Your Name" 'a-password-of-12-chars'
+docker compose exec api php bin/migrate.php
+```
+
+Operations: `backend/bin/backup.sh` and `backend/bin/restore.sh` (database plus uploads, with retention), the request log (`REQUEST_LOG_PATH`), `docs/RUNBOOK_EVENT_DAY.md` for the event day and `docs/STAGING_CHECKLIST.md` for acceptance on TransIP.
 
 The implemented foundation endpoints are:
 

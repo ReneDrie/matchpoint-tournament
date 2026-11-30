@@ -15,6 +15,16 @@ final class PaymentGateway
      */
     public static function create(array $parameters, string $idempotencyKey): object
     {
+        return RequestLog::measure('mollie', static fn() => self::createPayment($parameters, $idempotencyKey));
+    }
+
+    public static function get(string $paymentId): object
+    {
+        return RequestLog::measure('mollie', static fn() => self::getPayment($paymentId));
+    }
+
+    private static function createPayment(array $parameters, string $idempotencyKey): object
+    {
         if (self::usesFake()) {
             $control = self::fakeControl();
             self::fakeLog('create', ['parameters' => $parameters, 'idempotency_key' => $idempotencyKey]);
@@ -29,7 +39,7 @@ final class PaymentGateway
         return $client->payments->create($parameters);
     }
 
-    public static function get(string $paymentId): object
+    private static function getPayment(string $paymentId): object
     {
         if (self::usesFake()) {
             self::fakeLog('get', ['id' => $paymentId]);
