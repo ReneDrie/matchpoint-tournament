@@ -58,7 +58,7 @@ Open daarna `http://localhost:18088/tournament/`. Bouw na het proefdraaien opnie
 3. Kopieer `~/matchpoint/.env.example` naar `~/matchpoint/.env` en vul in: de drie adressen, `DB_*`, `MOLLIE_API_KEY`, `BREVO_API_KEY` en de Spotify-sleutels. Laat `APP_ENV=production`, `APP_BASE_PATH=/tournament` en `COOKIE_PATH=/tournament` staan. Zet de rechten op `600`.
 4. Upload `release/public_html/tournament/` naar `public_html/tournament/`.
 5. Kopieer `api/app-root.example.php` naar `api/app-root.php` en zet er het volledige pad naar `~/matchpoint` in.
-6. Maak `api/uploads/sponsors` en `api/uploads/presentation` schrijfbaar voor PHP.
+6. Maak `api/uploads/sponsors` en `api/uploads/presentation` schrijfbaar voor PHP. Controleer dat `api/uploads/.htaccess` is meegekomen: die zorgt dat logo's niet als script kunnen draaien. Bij een bestaande installatie controleer je oude logo's met `php ~/matchpoint/bin/revalidate-logos.php ~/domains/<domein>/public_html/tournament/api/uploads/sponsors`.
 7. Maak het schema aan via SSH:
 
    ```bash

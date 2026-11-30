@@ -3,10 +3,14 @@
 declare(strict_types=1);
 
 // Unit tests for the small backend helpers that need no database.
-foreach (['Env', 'Urls', 'Migrations'] as $class) require dirname(__DIR__) . "/backend/src/{$class}.php";
+foreach (['Env', 'Urls', 'Migrations', 'Http', 'Auth', 'Csv', 'SvgSanitizer'] as $class) require dirname(__DIR__) . "/backend/src/{$class}.php";
 
+use Matchpoint\Auth;
+use Matchpoint\Csv;
 use Matchpoint\Env;
+use Matchpoint\Http;
 use Matchpoint\Migrations;
+use Matchpoint\SvgSanitizer;
 use Matchpoint\Urls;
 
 $failures = [];
@@ -64,6 +68,93 @@ $schema = file_get_contents(dirname(__DIR__) . '/backend/database/schema.sql');
 foreach ($versions as $version) {
     if (!str_contains($schema, "('{$version}')")) $failures[] = "schema.sql registreert migratie {$version} niet in schema_migrations.";
 }
+
+// ---------- staff security ----------
+
+// SVG logos: an allowlist, whatever the namespace prefix or encoding.
+$svgRefused = static function (string $svg, string $label) use (&$failures): void {
+    try {
+        SvgSanitizer::sanitize($svg);
+        $failures[] = "SVG geweigerd verwacht: {$label}";
+    } catch (InvalidArgumentException) {
+    }
+};
+$ns = 'xmlns="http://www.w3.org/2000/svg"';
+$svgRefused("<svg {$ns}><script>alert(1)</script></svg>", 'script');
+$svgRefused("<svg {$ns} xmlns:svg=\"http://www.w3.org/2000/svg\"><svg:script>alert(1)</svg:script></svg>", 'namespaced script');
+$svgRefused("<svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\"><svg:script>alert(1)</svg:script></svg:svg>", 'prefixed root with script');
+$svgRefused("<svg {$ns} xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a href=\"javascript&#58;alert(1)\"><rect width=\"1\" height=\"1\"/></a></svg>", 'entity-encoded javascript on <a>');
+$svgRefused("<svg {$ns}><use href=\"javascript&#58;alert(1)\"/></svg>", 'entity-encoded javascript href');
+$svgRefused("<svg {$ns}><use href=\"&amp;#106;avascript:alert(1)\"/></svg>", 'double-encoded javascript href');
+$svgRefused("<svg {$ns}><rect fill=\"java&#x09;script:alert(1)\"/></svg>", 'javascript with a tab');
+$svgRefused("<svg {$ns}><style>@import url(https://evil.example/x.css);</style></svg>", '@import');
+$svgRefused("<svg {$ns}><style>@\\69mport 'x.css';</style></svg>", 'escaped @import');
+$svgRefused("<svg {$ns}><rect style=\"fill:url(https://evil.example/a.svg#g)\"/></svg>", 'external url() in style');
+$svgRefused("<svg {$ns}><rect onload=\"alert(1)\"/></svg>", 'event handler');
+$svgRefused("<svg {$ns}><foreignObject><div xmlns=\"http://www.w3.org/1999/xhtml\">x</div></foreignObject></svg>", 'foreignObject');
+$svgRefused("<?xml version=\"1.0\"?><!DOCTYPE svg [<!ENTITY x \"y\">]><svg {$ns}>&x;</svg>", 'DTD with entity');
+$svgRefused("<?xml-stylesheet href=\"https://evil.example/x.css\"?><svg {$ns}/>", 'xml-stylesheet');
+$svgRefused("<svg {$ns} xmlns:xlink=\"http://www.w3.org/1999/xlink\"><image xlink:href=\"https://evil.example/t.png\"/></svg>", 'external image');
+$svgRefused("<svg {$ns}><image href=\"data:image/svg+xml;base64,PHN2Zz4=\"/></svg>", 'embedded SVG image');
+$svgRefused("<html><svg {$ns}/></html>", 'not an SVG root');
+$svgRefused('<svg><rect/></svg>', 'SVG without namespace');
+
+$logo = <<<SVG
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generator: Illustrator -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="0 0 120 40" data-name="Laag 1" inkscape:version="1.3">
+  <metadata><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></metadata>
+  <defs>
+    <linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#0a5"/><stop offset="1" stop-color="#05a"/></linearGradient>
+    <style>.mark{fill:url(#g)}</style>
+  </defs>
+  <g transform="translate(2 2)"><rect class="mark" width="36" height="36" rx="6"/><use xlink:href="#g"/></g>
+  <text x="44" y="26" font-family="Arial" font-size="18" style="fill:#222">Sponsor</text>
+  <image width="4" height="4" href="data:image/png;base64,iVBORw0KGgo="/>
+</svg>
+SVG;
+try {
+    $clean = SvgSanitizer::sanitize($logo);
+    $same(true, str_contains($clean, '<linearGradient id="g"'), 'logo keeps its gradient');
+    $same(true, str_contains($clean, 'url(#g)'), 'logo keeps local url()');
+    $same(false, str_contains($clean, 'data-name'), 'unknown attribute dropped');
+    $same(false, str_contains($clean, 'metadata'), 'metadata dropped');
+    $same(false, str_contains($clean, 'inkscape:version'), 'editor attribute dropped');
+    $same(false, str_contains($clean, 'Generator'), 'comment dropped');
+    SvgSanitizer::sanitize($clean);
+} catch (InvalidArgumentException $error) {
+    $failures[] = 'Geldig logo geweigerd: ' . $error->getMessage();
+}
+
+// CSV cells that a spreadsheet would read as a formula get a quote in front.
+$same("'=HYPERLINK(\"http://x\",\"y\")", Csv::safeCell('=HYPERLINK("http://x","y")'), 'CSV formula');
+foreach (['+31612345678', '-1', '@SUM(A1)', "\tx", "\rx"] as $cell) $same("'" . $cell, Csv::safeCell($cell), 'CSV ' . json_encode($cell));
+$same('Jan de Vries', Csv::safeCell('Jan de Vries'), 'CSV plain text');
+$same(7, Csv::safeCell(7), 'CSV number');
+$same(null, Csv::safeCell(null), 'CSV null');
+
+// The session cookie is Secure outside local and testing.
+foreach (['production' => true, 'staging' => true, 'acceptance' => true, 'local' => false, 'testing' => false] as $env => $secure) {
+    putenv("APP_ENV={$env}");
+    $same($secure, Auth::cookieOptions(0)['secure'], "Secure cookie in {$env}");
+}
+putenv('APP_ENV');
+$same(true, Auth::cookieOptions(0)['secure'], 'Secure cookie without APP_ENV');
+
+// A forwarding header only counts when the connection comes from a trusted proxy.
+$_SERVER['REMOTE_ADDR'] = '203.0.113.9';
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.1';
+putenv('TRUSTED_PROXIES');
+$same('203.0.113.9', Http::ip(), 'spoofed X-Forwarded-For ignored');
+putenv('TRUSTED_PROXIES=10.0.0.2');
+$same('203.0.113.9', Http::ip(), 'X-Forwarded-For from an untrusted address ignored');
+$_SERVER['REMOTE_ADDR'] = '10.0.0.2';
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '1.2.3.4, 198.51.100.1, 10.0.0.2';
+$same('198.51.100.1', Http::ip(), 'right-most untrusted address behind a trusted proxy');
+$_SERVER['HTTP_X_FORWARDED_FOR'] = 'not-an-ip';
+$same('10.0.0.2', Http::ip(), 'garbage X-Forwarded-For falls back to the proxy');
+putenv('TRUSTED_PROXIES');
+unset($_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_X_FORWARDED_FOR']);
 
 if ($failures) {
     fwrite(STDERR, implode("\n", $failures) . "\n");

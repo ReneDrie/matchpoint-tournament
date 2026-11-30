@@ -3,9 +3,17 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { API_URL } from "../shared/config";
-import type { Player, PlayerDetail, Sponsor, StaffUser, WaitlistEntry } from "../shared/types";
+import type { ListedPlayer, PlayerDetail, Sponsor, StaffUser, WaitlistEntry } from "../shared/types";
 
-export function usePlayers({ user, rows, reload }: { user: StaffUser; rows: Player[]; reload: () => Promise<void> }) {
+export function usePlayers({
+  user,
+  rows,
+  reload,
+}: {
+  user: StaffUser;
+  rows: ListedPlayer[];
+  reload: () => Promise<void>;
+}) {
   const [activeTab, setActiveTab] = useState<"players" | "waitlist">("players");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
@@ -16,11 +24,11 @@ export function usePlayers({ user, rows, reload }: { user: StaffUser; rows: Play
   const [waitlistLoading, setWaitlistLoading] = useState(false);
   const [notice, setNotice] = useState("");
   const filtered = rows.filter((player) => {
-    const haystack = `${player.name} ${player.email} ${player.knltb_number ?? ""}`.toLowerCase();
+    const haystack = `${player.name} ${player.email ?? ""} ${player.phone} ${player.knltb_number ?? ""}`.toLowerCase();
     return haystack.includes(search.toLowerCase()) && (status === "all" || player.registration_status === status);
   });
 
-  async function checkIn(player: Player) {
+  async function checkIn(player: ListedPlayer) {
     setError("");
     const response = await fetch(`${API_URL}/api/admin/players/${player.id}/check-in`, {
       method: "PATCH",
@@ -45,7 +53,7 @@ export function usePlayers({ user, rows, reload }: { user: StaffUser; rows: Play
     URL.revokeObjectURL(url);
   }
 
-  async function edit(player: Player) {
+  async function edit(player: ListedPlayer) {
     setError("");
     const response = await fetch(`${API_URL}/api/admin/players/${player.id}`, { credentials: "include" });
     const result = await response.json();

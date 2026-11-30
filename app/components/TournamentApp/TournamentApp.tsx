@@ -14,7 +14,7 @@ import { Registration } from "../Registration/Registration";
 import { Schedule } from "../Schedule/Schedule";
 import { Settings } from "../Settings/Settings";
 import { Sponsors } from "../Sponsors/Sponsors";
-import type { View } from "../shared/types";
+import type { Player, View } from "../shared/types";
 import { useTournamentApp } from "./TournamentApp.hooks";
 
 export function TournamentApp({ initialView }: { initialView: View }) {
@@ -29,6 +29,8 @@ export function TournamentApp({ initialView }: { initialView: View }) {
     );
   if (!app.user) return <Login onLogin={app.setUser} openRegistration={() => app.navigate("registration")} />;
 
+  // Only Administrators receive complete participant rows; the screens that need them are theirs.
+  const adminPlayers = app.user.role === "administrator" ? (app.playerRows as Player[]) : [];
   const content: Record<Exclude<View, "registration">, ReactNode> = {
     overview: <Overview setView={app.navigate} players={app.playerRows} tournament={app.tournament} />,
     players: (
@@ -54,7 +56,7 @@ export function TournamentApp({ initialView }: { initialView: View }) {
         user={app.user}
         sponsors={app.sponsors}
         tiers={app.sponsorTiers}
-        players={app.playerRows}
+        players={adminPlayers}
         reloadSponsors={app.loadSponsors}
         reloadPlayers={app.loadPlayers}
       />
@@ -72,7 +74,7 @@ export function TournamentApp({ initialView }: { initialView: View }) {
         <Communications
           user={app.user}
           tournamentId={app.tournament?.id ?? 1}
-          players={app.playerRows}
+          players={adminPlayers}
           tournamentName={app.tournament?.name ?? "Matchpoint Tournament"}
         />
       ) : (

@@ -33,13 +33,14 @@ mkdir -p "$web/api/uploads/sponsors" "$web/api/uploads/presentation" "$app"
 
 cp -R out/. "$web/"
 cp backend/public/index.php backend/public/.htaccess backend/public/.user.ini backend/public/app-root.example.php "$web/api/"
+cp backend/public/uploads/.htaccess "$web/api/uploads/"
 cp -R backend/src backend/vendor backend/bin backend/database "$app/"
 cp backend/bootstrap.php backend/composer.json backend/composer.lock backend/.env.example "$app/"
 
 cat <<MSG
 
 Klaar: release/
-  ${web}/       → public_html${NEXT_PUBLIC_BASE_PATH}/ (bestaande api/uploads/ op de server NIET overschrijven)
+  ${web}/       → public_html${NEXT_PUBLIC_BASE_PATH}/ (bestaande bestanden in api/uploads/ op de server NIET overschrijven; api/uploads/.htaccess wel)
   ${app}/   → buiten public_html, bijvoorbeeld ~/matchpoint/
 
 Op de server (eenmalig): .env.example → .env invullen, en api/app-root.example.php → api/app-root.php

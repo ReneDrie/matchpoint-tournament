@@ -5059,7 +5059,7 @@ td {
 }
 .staff-list article {
   display: grid;
-  grid-template-columns: 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 14px;
   padding: 14px;
@@ -5070,6 +5070,7 @@ td {
 .staff-list span,
 .staff-list small {
   display: block;
+  overflow-wrap: break-word;
 }
 .staff-list span,
 .staff-list small {
@@ -5108,6 +5109,23 @@ td {
 .pending-invitations span {
   font-size: 11px;
   color: var(--muted);
+}
+.pending-invitations > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pending-invitations button,
+.staff-list .row-actions button {
+  padding: 6px 10px;
+  font-size: 11px;
+}
+.staff-list .row-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 @media (max-width: 900px) {
   .staff-settings {

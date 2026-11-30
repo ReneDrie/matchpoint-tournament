@@ -3,14 +3,14 @@
 import { useEffect, useState } from "react";
 import { API_URL } from "../shared/config";
 import { routeHref, viewFromPath, viewRoutes } from "../shared/routing";
-import type { Navigate, Player, Sponsor, SponsorTier, StaffUser, TournamentConfig, View } from "../shared/types";
+import type { ListedPlayer, Navigate, Sponsor, SponsorTier, StaffUser, TournamentConfig, View } from "../shared/types";
 
 export function useTournamentApp(initialView: View) {
   const [view, setView] = useState<View>(initialView);
   const [tournament, setTournament] = useState<TournamentConfig | null>(null);
   const [user, setUser] = useState<StaffUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [playerRows, setPlayerRows] = useState<Player[]>([]);
+  const [playerRows, setPlayerRows] = useState<ListedPlayer[]>([]);
   const [sponsors, setSponsors] = useState<Sponsor[]>([]);
   const [sponsorTiers, setSponsorTiers] = useState<SponsorTier[]>([]);
   const [playersLoading, setPlayersLoading] = useState(true);

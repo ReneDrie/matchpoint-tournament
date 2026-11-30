@@ -5,42 +5,63 @@ import { useStaffAccounts } from "./StaffAccounts.hooks";
 
 export function StaffAccounts({ user }: { user: StaffUser }) {
   const staff = useStaffAccounts(user);
-  const hosts = staff.accounts.filter((account) => account.role === "host");
   return (
     <div className="staff-settings">
       <section className="panel settings-section">
         <div className="settings-section-title">
           <span>06</span>
           <div>
-            <h3>Host-accounts</h3>
-            <p>Hosts kunnen spelers bekijken en inchecken en wedstrijduitslagen invoeren of corrigeren.</p>
+            <h3>Accounts</h3>
+            <p>
+              Administrators beheren alles. Hosts kunnen spelers bekijken en inchecken en wedstrijduitslagen invoeren of
+              corrigeren.
+            </p>
           </div>
         </div>
         {staff.error && <p className="settings-message error">{staff.error}</p>}
         {staff.notice && <p className="settings-message success">{staff.notice}</p>}
         <div className="staff-list">
-          {hosts.length === 0 ? (
-            <div className="empty-state">Nog geen Host-accounts.</div>
+          {staff.accounts.length === 0 ? (
+            <div className="empty-state">Nog geen accounts.</div>
           ) : (
-            hosts.map((account) => (
-              <article key={account.id}>
-                <div>
-                  <strong>{account.name}</strong>
-                  <span>{account.email}</span>
-                  <small>
-                    {account.last_login_at
-                      ? `Laatst ingelogd: ${new Date(account.last_login_at.replace(" ", "T")).toLocaleString("nl-NL")}`
-                      : "Nog niet ingelogd"}
-                  </small>
-                </div>
-                <span className={`status ${account.is_active ? "paid" : "pending"}`}>
-                  {account.is_active ? "Actief" : "Inactief"}
-                </span>
-                <button className="secondary" onClick={() => staff.toggle(account)}>
-                  {account.is_active ? "Deactiveren" : "Activeren"}
-                </button>
-              </article>
-            ))
+            staff.accounts.map((account) => {
+              const self = account.id === user.id;
+              return (
+                <article key={account.id}>
+                  <div>
+                    <strong>
+                      {account.name}
+                      {self && " (jij)"}
+                    </strong>
+                    <span>
+                      {account.email} · {account.role === "administrator" ? "Administrator" : "Host"}
+                    </span>
+                    <small>
+                      {account.last_login_at
+                        ? `Laatst ingelogd: ${new Date(account.last_login_at.replace(" ", "T")).toLocaleString("nl-NL")}`
+                        : "Nog niet ingelogd"}
+                      {account.active_sessions > 0 &&
+                        ` · ${account.active_sessions} ${account.active_sessions === 1 ? "actieve sessie" : "actieve sessies"}`}
+                    </small>
+                  </div>
+                  <span className={`status ${account.is_active ? "paid" : "pending"}`}>
+                    {account.is_active ? "Actief" : "Inactief"}
+                  </span>
+                  {!self && (
+                    <div className="row-actions">
+                      {account.is_active && account.active_sessions > 0 ? (
+                        <button className="secondary" onClick={() => staff.revokeSessions(account)}>
+                          Uitloggen
+                        </button>
+                      ) : null}
+                      <button className="secondary" onClick={() => staff.toggle(account)}>
+                        {account.is_active ? "Deactiveren" : "Activeren"}
+                      </button>
+                    </div>
+                  )}
+                </article>
+              );
+            })
           )}
         </div>
       </section>
@@ -80,9 +101,14 @@ export function StaffAccounts({ user }: { user: StaffUser }) {
             <strong>Openstaande uitnodigingen</strong>
             {staff.invitations.map((invitation) => (
               <span key={invitation.id}>
-                {invitation.name} · {invitation.email} ·{" "}
-                {invitation.role === "administrator" ? "Administrator" : "Host"} · geldig tot{" "}
-                {new Date(invitation.expires_at.replace(" ", "T")).toLocaleString("nl-NL")}
+                <span>
+                  {invitation.name} · {invitation.email} ·{" "}
+                  {invitation.role === "administrator" ? "Administrator" : "Host"} · geldig tot{" "}
+                  {new Date(invitation.expires_at.replace(" ", "T")).toLocaleString("nl-NL")}
+                </span>
+                <button type="button" className="secondary" onClick={() => staff.revokeInvitation(invitation)}>
+                  Intrekken
+                </button>
               </span>
             ))}
           </div>

@@ -257,6 +257,8 @@ export type StaffAccount = {
   is_active: number;
   last_login_at: string | null;
   created_at: string;
+  /** Sessions that have not expired yet. */
+  active_sessions: number;
 };
 export type StaffInvitation = {
   id: number;
@@ -276,23 +278,31 @@ export type EmailMessage = {
   created_at: string;
 };
 
-export type Player = {
+/** The participant fields every staff member receives; Hosts get only these. */
+export type HostPlayer = {
   id: number;
   player_number: number | null;
+  name: string;
+  phone: string;
+  registration_status: string;
+  checked_in_at: string | null;
+};
+
+/** A participant as Administrators receive it. */
+export type Player = HostPlayer & {
   sponsor_id: number | null;
   sponsor_name: string | null;
-  name: string;
   email: string;
-  phone: string;
   knltb_number: string | null;
   singles_rating: string | null;
   doubles_rating: string | null;
   entrance_song_query: string;
   entrance_song_url: string | null;
-  registration_status: string;
-  checked_in_at: string | null;
   created_at: string;
 };
+
+/** A row of the participant list: complete for Administrators, only the HostPlayer fields for Hosts. */
+export type ListedPlayer = HostPlayer & Partial<Omit<Player, keyof HostPlayer>>;
 
 export type PlayerDetail = Player & { date_of_birth: string };
 

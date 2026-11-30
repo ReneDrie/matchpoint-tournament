@@ -16,7 +16,6 @@ Options -Indexes
   # API responses get their security headers from index.php. Uploaded media is served as
   # static files and never passes through PHP, so those responses get the headers here.
   Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" "expr=%{REQUEST_URI} =~ m#/uploads/#"
-  Header always set X-Content-Type-Options "nosniff" "expr=%{REQUEST_URI} =~ m#/uploads/#"
   Header always set Referrer-Policy "strict-origin-when-cross-origin" "expr=%{REQUEST_URI} =~ m#/uploads/#"
-  Header always set Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'" "expr=%{REQUEST_URI} =~ m#/uploads/#"
+  # uploads/.htaccess adds the sandbox CSP and nosniff for the files themselves.
 </IfModule>

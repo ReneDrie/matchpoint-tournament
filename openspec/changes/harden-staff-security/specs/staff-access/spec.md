@@ -40,6 +40,16 @@ An Administrator SHALL be able to deactivate and reactivate other Administrators
 - **WHEN** an Administrator revokes a Host's sessions
 - **THEN** the Host must log in again but the account stays active
 
+#### Scenario: Host tries to revoke
+
+- **WHEN** a Host calls the session-revoke or invitation-revoke endpoint
+- **THEN** the response is 403 and nothing is revoked
+
+#### Scenario: Revoked invitation
+
+- **WHEN** an Administrator revokes a pending invitation
+- **THEN** accepting it with its link returns 410
+
 ### Requirement: Secure session cookie outside local
 
 The session cookie SHALL carry the `Secure` flag in every environment except `local` and `testing`.

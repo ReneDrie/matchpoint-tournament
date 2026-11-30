@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 use Matchpoint\Audit;
 use Matchpoint\Auth;
+use Matchpoint\Csv;
 use Matchpoint\Database;
 use Matchpoint\Http;
 use Matchpoint\Mail;
 use Matchpoint\PaymentGateway;
 use Matchpoint\RateLimiter;
+use Matchpoint\SvgSanitizer;
 use Matchpoint\Urls;
 use Matchpoint\Xlsx;
 
@@ -808,9 +810,11 @@ try {
         $data = Http::input();
         $email = strtolower(trim((string)($data['email'] ?? '')));
         RateLimiter::check($db, 'staff-password-reset-ip', Http::ip(), 5, 30);
-        RateLimiter::check($db, 'staff-password-reset-email', $email, 3, 30);
+        // Per address the limit is soft: beyond it no mail is sent, but the answer stays 202, so
+        // nobody can lock the owner out with an error or learn whether the address exists.
+        $mailAllowed = RateLimiter::allow($db, 'staff-password-reset-email', $email, 3, 30);
 
-        if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        if ($mailAllowed && filter_var($email, FILTER_VALIDATE_EMAIL)) {
             $statement = $db->prepare('SELECT id, name, email FROM users WHERE email = ? AND is_active = 1 LIMIT 1');
             $statement->execute([$email]);
             $account = $statement->fetch();
@@ -835,6 +839,7 @@ try {
     }
 
     if ($method === 'GET' && $path === '/api/auth/password-reset') {
+        RateLimiter::check($db, 'staff-token-check', Http::ip(), 20, 15);
         $token = (string)($_GET['token'] ?? '');
         if (strlen($token) !== 64 || !ctype_xdigit($token)) Http::json(['error' => 'Deze herstellink is ongeldig of verlopen.'], 410);
         $statement = $db->prepare('SELECT id FROM staff_password_resets WHERE token_hash = ? AND used_at IS NULL AND expires_at > NOW() LIMIT 1');
@@ -844,6 +849,7 @@ try {
     }
 
     if ($method === 'POST' && $path === '/api/auth/password-reset/complete') {
+        RateLimiter::check($db, 'staff-token-check', Http::ip(), 20, 15);
         $data = Http::input();
         $token = (string)($data['token'] ?? '');
         $password = (string)($data['password'] ?? '');
@@ -852,7 +858,7 @@ try {
         RateLimiter::check($db, 'staff-password-reset-complete', Http::ip(), 8, 30);
 
         $db->beginTransaction();
-        $statement = $db->prepare('SELECT spr.id, spr.user_id FROM staff_password_resets spr JOIN users u ON u.id = spr.user_id WHERE spr.token_hash = ? AND spr.used_at IS NULL AND spr.expires_at > NOW() AND u.is_active = 1 LIMIT 1 FOR UPDATE');
+        $statement = $db->prepare('SELECT spr.id, spr.user_id, u.name, u.email FROM staff_password_resets spr JOIN users u ON u.id = spr.user_id WHERE spr.token_hash = ? AND spr.used_at IS NULL AND spr.expires_at > NOW() AND u.is_active = 1 LIMIT 1 FOR UPDATE');
         $statement->execute([hash('sha256', $token)]);
         $reset = $statement->fetch();
         if (!$reset) {
@@ -866,6 +872,9 @@ try {
         $db->prepare('DELETE FROM user_sessions WHERE user_id = ?')->execute([(int)$reset['user_id']]);
         Audit::record($db, 'auth.password_reset_completed', 'user', (int)$reset['user_id'], (int)$reset['user_id']);
         $db->commit();
+        // Tell the owner, so a reset they did not ask for does not go unnoticed. No link or token.
+        $changedHtml = '<h1>Wachtwoord gewijzigd</h1><p>Hallo ' . htmlspecialchars((string)$reset['name']) . ', het wachtwoord van je Matchpoint-account is zojuist gewijzigd en je bent op alle apparaten uitgelogd.</p><p>Heb je dit niet zelf gedaan? Neem dan direct contact op met een Administrator van het toernooi.</p>';
+        sendTransactionalEmail($db, null, (int)$reset['user_id'], 'staff_password_changed', (string)$reset['email'], 'Je Matchpoint-wachtwoord is gewijzigd', $changedHtml, ['user_id' => (int)$reset['user_id']]);
         Http::json(['reset' => true]);
     }
 
@@ -911,7 +920,11 @@ try {
 
     if ($method === 'GET' && $path === '/api/admin/staff') {
         Auth::requireRole($db, ['administrator']);
-        $users = $db->query("SELECT id, name, email, role, is_active, last_login_at, created_at FROM users ORDER BY role, name")->fetchAll();
+        $users = $db->query(
+            "SELECT u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, u.created_at,
+                    (SELECT COUNT(*) FROM user_sessions s WHERE s.user_id = u.id AND s.expires_at > NOW()) AS active_sessions
+             FROM users u ORDER BY u.role, u.name"
+        )->fetchAll();
         $invitations = $db->query("SELECT id, name, email, role, expires_at, created_at FROM staff_invitations WHERE accepted_at IS NULL AND expires_at > NOW() ORDER BY created_at DESC")->fetchAll();
         Http::json(['users' => $users, 'invitations' => $invitations]);
     }
@@ -1064,19 +1077,63 @@ try {
         Auth::verifyCsrf($user);
         $staffId = (int)$matches[1];
         $data = Http::input();
-        $isActive = (bool)($data['is_active'] ?? false);
-        $target = $db->prepare('SELECT id, role FROM users WHERE id = ? LIMIT 1');
+        // An explicit boolean only: a missing or malformed field must never deactivate anyone.
+        if (!array_key_exists('is_active', $data) || !is_bool($data['is_active'])) {
+            Http::json(['error' => 'Geef aan of het account actief moet zijn (is_active: true of false).'], 422);
+        }
+        $isActive = $data['is_active'];
+        if ($staffId === (int)$user['id'] && !$isActive) {
+            Http::json(['error' => 'Je kunt je eigen account niet deactiveren.'], 409);
+        }
+        $db->beginTransaction();
+        $target = $db->prepare('SELECT id, role, is_active FROM users WHERE id = ? LIMIT 1 FOR UPDATE');
         $target->execute([$staffId]);
         $staff = $target->fetch();
-        if (!$staff) Http::json(['error' => 'Account niet gevonden.'], 404);
-        if ($staff['role'] !== 'host') Http::json(['error' => 'Administrator-accounts kunnen hier niet worden gewijzigd.'], 403);
+        if (!$staff) {
+            $db->rollBack();
+            Http::json(['error' => 'Account niet gevonden.'], 404);
+        }
+        if (!$isActive && $staff['role'] === 'administrator' && (int)$staff['is_active'] === 1) {
+            // Locks every active Administrator row, so two parallel deactivations cannot both pass.
+            $admins = $db->query("SELECT id FROM users WHERE role = 'administrator' AND is_active = 1 FOR UPDATE")->fetchAll();
+            if (count($admins) <= 1) {
+                $db->rollBack();
+                Http::json(['error' => 'Het laatste actieve Administrator-account kan niet worden gedeactiveerd.'], 409);
+            }
+        }
         $db->prepare('UPDATE users SET is_active = ? WHERE id = ?')->execute([$isActive ? 1 : 0, $staffId]);
         if (!$isActive) $db->prepare('DELETE FROM user_sessions WHERE user_id = ?')->execute([$staffId]);
-        Audit::record($db, 'staff.status_changed', 'user', $staffId, $user['id'], null, ['is_active' => $isActive]);
+        Audit::record($db, 'staff.status_changed', 'user', $staffId, $user['id'], null, ['is_active' => $isActive, 'role' => $staff['role']]);
+        $db->commit();
         Http::json(['updated' => true]);
     }
 
+    if ($method === 'DELETE' && preg_match('#^/api/admin/staff/(\d+)/sessions$#', $path, $matches)) {
+        $user = Auth::requireRole($db, ['administrator']);
+        Auth::verifyCsrf($user);
+        $staffId = (int)$matches[1];
+        $target = $db->prepare('SELECT id FROM users WHERE id = ? LIMIT 1');
+        $target->execute([$staffId]);
+        if (!$target->fetch()) Http::json(['error' => 'Account niet gevonden.'], 404);
+        $revoke = $db->prepare('DELETE FROM user_sessions WHERE user_id = ?');
+        $revoke->execute([$staffId]);
+        Audit::record($db, 'staff.sessions_revoked', 'user', $staffId, $user['id'], null, ['sessions' => $revoke->rowCount()]);
+        Http::json(['revoked' => $revoke->rowCount()]);
+    }
+
+    if ($method === 'DELETE' && preg_match('#^/api/admin/staff/invitations/(\d+)$#', $path, $matches)) {
+        $user = Auth::requireRole($db, ['administrator']);
+        Auth::verifyCsrf($user);
+        $invitationId = (int)$matches[1];
+        $revoke = $db->prepare('DELETE FROM staff_invitations WHERE id = ? AND accepted_at IS NULL');
+        $revoke->execute([$invitationId]);
+        if ($revoke->rowCount() === 0) Http::json(['error' => 'Deze uitnodiging bestaat niet of is al geaccepteerd.'], 404);
+        Audit::record($db, 'staff.invitation_revoked', 'staff_invitation', $invitationId, $user['id']);
+        Http::json(['revoked' => true]);
+    }
+
     if ($method === 'POST' && $path === '/api/auth/invitations/accept') {
+        RateLimiter::check($db, 'staff-token-check', Http::ip(), 20, 15);
         $data = Http::input();
         $token = (string)($data['token'] ?? '');
         $password = (string)($data['password'] ?? '');
@@ -1739,8 +1796,18 @@ try {
     }
 
     if ($method === 'GET' && $path === '/api/admin/players') {
-        Auth::requireRole($db, ['administrator', 'host']);
+        $user = Auth::requireRole($db, ['administrator', 'host']);
         $tournamentId = max(1, (int)($_GET['tournament_id'] ?? 1));
+        if ($user['role'] === 'host') {
+            // Hosts check players in on event day: name, number, status and a phone number to
+            // reach a missing player. Email, birth date, KNLTB number and ratings stay with Administrators.
+            $statement = $db->prepare(
+                "SELECT p.id, p.player_number, p.name, p.phone, p.registration_status, p.checked_in_at
+                 FROM players p WHERE p.tournament_id = ? ORDER BY COALESCE(p.player_number, 9999), p.name"
+            );
+            $statement->execute([$tournamentId]);
+            Http::json(['players' => $statement->fetchAll()]);
+        }
         $statement = $db->prepare(
             "SELECT p.id, p.player_number, p.sponsor_id, s.name AS sponsor_name, p.name, p.email, p.phone,
                     p.knltb_number, p.singles_rating, p.doubles_rating, p.entrance_song_query, p.entrance_song_url,
@@ -2022,15 +2089,11 @@ try {
         if ($content === false || !in_array($mime, ['image/svg+xml', 'text/plain', 'application/xml', 'text/xml'], true) || !preg_match('/<svg\b[^>]*>/i', $content) || !preg_match('/<\/svg\s*>/i', $content)) {
             Http::json(['error' => 'Het bestand is geen geldige SVG.'], 422);
         }
-        $unsafePatterns = [
-            '/<!DOCTYPE|<!ENTITY/i',
-            '/<\s*(script|foreignObject|iframe|object|embed)\b/i',
-            '/\son[a-z]+\s*=/i',
-            '/javascript\s*:/i',
-            '/(?:href|xlink:href)\s*=\s*["\']\s*(?:https?:|\/\/|data:)/i',
-            '/url\(\s*["\']?\s*(?:https?:|\/\/|data:)/i',
-        ];
-        foreach ($unsafePatterns as $pattern) if (preg_match($pattern, $content)) Http::json(['error' => 'Deze SVG bevat externe of uitvoerbare inhoud en is daarom niet toegestaan.'], 422);
+        try {
+            $content = SvgSanitizer::sanitize($content);
+        } catch (InvalidArgumentException $invalid) {
+            Http::json(['error' => $invalid->getMessage()], 422);
+        }
         $directory = __DIR__ . '/uploads/sponsors';
         if (!is_dir($directory) && !mkdir($directory, 0775, true) && !is_dir($directory)) Http::json(['error' => 'De uploadmap kon niet worden aangemaakt.'], 500);
         $filename = bin2hex(random_bytes(16)) . '.svg';
@@ -2052,7 +2115,7 @@ try {
     }
 
     if ($method === 'GET' && $path === '/api/admin/players/export') {
-        Auth::requireRole($db, ['administrator']);
+        $user = Auth::requireRole($db, ['administrator']);
         $tournamentId = max(1, (int)($_GET['tournament_id'] ?? 1));
         $format = strtolower(trim((string)($_GET['format'] ?? 'csv')));
         if (!in_array($format, ['csv', 'xlsx'], true)) Http::json(['error' => 'Kies CSV of Excel als exportformaat.'], 422);
@@ -2066,6 +2129,11 @@ try {
         $statement->execute([$tournamentId]);
         $headers = ['Spelersnummer', 'Naam', 'E-mail', 'Telefoon', 'KNLTB', 'Enkel', 'Dubbel', 'Opkomstnummer', 'Spotify', 'Sponsor', 'Status', '18+ geverifieerd', 'Ingecheckt op', 'Ingeschreven op'];
         $rows = array_map(static fn(array $row): array => array_values($row), $statement->fetchAll());
+        Audit::record($db, 'players.exported', 'tournament', $tournamentId, $user['id'], $tournamentId, [
+            'format' => $format,
+            'filters' => ['tournament_id' => $tournamentId],
+            'rows' => count($rows),
+        ]);
 
         if ($format === 'xlsx') {
             $temporaryPath = tempnam(sys_get_temp_dir(), 'matchpoint-xlsx-');
@@ -2096,7 +2164,7 @@ try {
         echo "\xEF\xBB\xBF";
         $output = fopen('php://output', 'wb');
         fputcsv($output, $headers, ';');
-        foreach ($rows as $row) fputcsv($output, $row, ';');
+        foreach ($rows as $row) fputcsv($output, array_map([Csv::class, 'safeCell'], $row), ';');
         fclose($output);
         exit;
     }
