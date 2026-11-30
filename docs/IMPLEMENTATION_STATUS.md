@@ -4,7 +4,7 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Veilige links en berichtenlogboek gehard (OpenSpec-change `harden-secure-links`)
+**Laatste afgeronde feature:** Statische build en TransIP-indeling (OpenSpec-change `transip-static-deployment`, lokaal geverifieerd; nog niet op TransIP zelf)
 
 ## Statuslegenda
 
@@ -14,14 +14,14 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 ## Huidige volgende stap
 
-### TransIP-deployment als statische build (`transip-static-deployment`)
+### Staging op TransIP, daarna `protect-live-bracket`
 
-Gedrag wordt vanaf nu vastgelegd in `openspec/specs/`; de volgorde van de openstaande changes staat in `docs/OPENSPEC_GAP_ANALYSIS.md`. De eerstvolgende change maakt de frontend uploadbaar naar Apache en begint met de vinext-exportspike (taak 1.1). De eerder geplande integratietests voor bracketprogressie zijn onderdeel van `protect-live-bracket`.
+De release is lokaal in de TransIP-indeling geverifieerd (`docker-compose.transip.yml`). De eerstvolgende stap is `docs/DEPLOYMENT_TRANSIP.md` volgen op het echte account; daarvoor zijn de TransIP-gegevens nodig. Los daarvan is `protect-live-bracket` de volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md`.
 
 ## 0. Technische basis en beheerinterface
 
 - ✅ Lokale Docker-omgeving met PHP 8.3, Apache en MySQL 8.
-- ✅ React/Vinext-frontend met Matchpoint-huisstijl.
+- ✅ React-frontend op Next.js (statische export) met Matchpoint-huisstijl. De vinext/Cloudflare-starter is verwijderd.
 - ✅ Rechtstreeks bereikbare URL-routes voor alle huidige schermen.
 - ✅ Persistente beheerlayout zonder witte paginawissel.
 - ✅ Componenten per domein met componentgebonden hookbestanden.
@@ -161,7 +161,11 @@ Relevante migraties: `010_staff_password_resets.sql` voegt reset-tokens en het e
 
 - ✅ Frontend build-, lint- en route-regressietests.
 - ✅ PHP-syntaxcontrole en lokaal geteste API-mutaties.
-- ✅ Database-migraties en TransIP-richting gedocumenteerd.
+- ✅ Statische frontend-export onder `/tournament`, met `.htaccess` voor headers en caching; tokenpagina's lezen hun token in de browser.
+- ✅ Backend-indeling voor gedeelde hosting: alleen `backend/public` is bereikbaar, `.env`-lader, aparte adressen voor frontend, API en uploads.
+- ✅ Securityheaders, geen foutdetails in antwoorden, UTC in PHP en MySQL, `composer.lock`.
+- ✅ Migratierunner (`bin/migrate.php`) met `schema_migrations`, baseline en schemavergelijking (`bin/schema-diff.php`).
+- ✅ `npm run release` en een lokale TransIP-proefopstelling; procedure in `docs/DEPLOYMENT_TRANSIP.md`.
 
 ### Nog nodig
 
@@ -171,7 +175,7 @@ Relevante migraties: `010_staff_password_resets.sql` voegt reset-tokens en het e
 - ⬜ Privacyretentie en anonimisatietaak activeren.
 - ⬜ Securityreview.
 - ⬜ Draaiboek voor de wedstrijddag.
-- ⬜ Staging onder `/tournament` op TransIP.
+- 🟡 Staging onder `/tournament` op TransIP: procedure en release staan klaar en zijn lokaal doorlopen; uitvoeren op het echte account wacht op de TransIP-gegevens.
 - ⬜ Productieconfiguratie voor Mollie, Brevo, HTTPS en database.
 
 ## Nog aan te leveren voor productie

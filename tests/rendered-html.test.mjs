@@ -1,20 +1,109 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 
-async function render(pathname = "/") {
-  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
-  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
+// These tests read the static export in out/, built by `npm run build:test` with
+// NEXT_PUBLIC_BASE_PATH=/tournament. That is what gets uploaded to Apache; there is no server.
+const basePath = "/tournament";
+const outDir = new URL("../out/", import.meta.url);
 
-  return worker.fetch(
-    new Request(`http://localhost${pathname}`, { headers: { accept: "text/html" } }),
-    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
-    { waitUntil() {}, passThroughOnException() {} },
-  );
+async function render(pathname = "/") {
+  const route = pathname.split("?")[0].replace(/^\/+|\/+$/g, "");
+  try {
+    const html = await readFile(new URL(route ? `${route}/index.html` : "index.html", outDir), "utf8");
+    return { status: 200, headers: new Headers({ "content-type": "text/html" }), text: async () => html };
+  } catch {
+    return { status: 404, headers: new Headers(), text: async () => "" };
+  }
 }
 
-test("server-renders public registration at the root", async () => {
+async function exportedFiles(directory = outDir, prefix = "") {
+  const files = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isDirectory())
+      files.push(...(await exportedFiles(new URL(`${entry.name}/`, directory), `${prefix}${entry.name}/`)));
+    else files.push(`${prefix}${entry.name}`);
+  }
+  return files;
+}
+
+test("exports every documented route as a static page under the base path", async () => {
+  const routes = [
+    "/",
+    "/inschrijven",
+    "/inschrijven/bevestiging",
+    "/mijn-inschrijving",
+    "/toernooi",
+    "/presentatie",
+    "/beheer",
+    "/beheer/deelnemers",
+    "/beheer/loting",
+    "/beheer/wedstrijden",
+    "/beheer/planning",
+    "/beheer/sponsors",
+    "/beheer/presentatie",
+    "/beheer/email",
+    "/beheer/auditlog",
+    "/beheer/instellingen",
+    "/beheer/uitnodiging",
+    "/beheer/wachtwoord-herstellen",
+  ];
+  for (const route of routes) {
+    const response = await render(route);
+    assert.equal(response.status, 200, route);
+    const html = await response.text();
+    assert.match(html, /<title>[^<]*Matchpoint Tournament<\/title>/i, route);
+    const references = [...html.matchAll(/(?:src|href)="(\/[^"]*)"/g)].map((match) => match[1]);
+    assert.ok(references.length > 0, route);
+    for (const reference of references) {
+      assert.ok(reference.startsWith(`${basePath}/`), `${route} verwijst buiten het basispad: ${reference}`);
+    }
+  }
+});
+
+test("ships the Apache configuration and never points at localhost", async () => {
+  const htaccess = await readFile(new URL(".htaccess", outDir), "utf8");
+  assert.match(htaccess, /Strict-Transport-Security/);
+  assert.match(htaccess, /X-Content-Type-Options "nosniff"/);
+  assert.match(htaccess, /frame-ancestors 'none'/);
+  assert.match(htaccess, /immutable/);
+
+  const files = await exportedFiles();
+  assert.ok(files.includes("mpt-logo.svg"));
+  assert.ok(files.includes("icon.svg"));
+  for (const file of files.filter((name) => /\.(js|html|txt)$/.test(name))) {
+    const content = await readFile(new URL(file, outDir), "utf8");
+    assert.doesNotMatch(content, /localhost:8080/, file);
+  }
+  const scripts = await Promise.all(
+    files.filter((name) => name.endsWith(".js")).map((name) => readFile(new URL(name, outDir), "utf8")),
+  );
+  assert.ok(scripts.some((content) => content.includes("https://example.test/tournament")));
+});
+
+test("refuses a production build without an API URL", async () => {
+  const config = await readFile(new URL("../next.config.ts", import.meta.url), "utf8");
+  assert.match(config, /PHASE_PRODUCTION_BUILD/);
+  assert.match(config, /NEXT_PUBLIC_API_URL ontbreekt/);
+  assert.match(config, /output: "export"/);
+});
+
+test("reads link tokens in the browser, not on a server", async () => {
+  for (const page of [
+    "inschrijven/bevestiging/page.tsx",
+    "mijn-inschrijving/page.tsx",
+    "beheer/uitnodiging/page.tsx",
+    "beheer/wachtwoord-herstellen/page.tsx",
+  ]) {
+    const source = await readFile(new URL(`../app/${page}`, import.meta.url), "utf8");
+    assert.match(source, /^"use client";/, page);
+    assert.match(source, /useQueryToken\(\)/, page);
+    assert.match(source, /<Suspense/, page);
+    assert.doesNotMatch(source, /searchParams: Promise/, page);
+  }
+});
+
+test("pre-renders public registration at the root", async () => {
   const response = await render("/");
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
@@ -64,22 +153,6 @@ test("keeps the audit log administrator-only, filtered and paginated", async () 
   assert.match(navigation, /\["draw", "sponsors", "communications", "audit"/);
 });
 
-test("server-renders a Host invitation directly", async () => {
-  const response = await render("/beheer/uitnodiging?token=test");
-  assert.equal(response.status, 200);
-  assert.match(await response.text(), /HOST-UITNODIGING/i);
-});
-
-test("server-renders staff password recovery directly", async () => {
-  const requestResponse = await render("/beheer/wachtwoord-herstellen");
-  assert.equal(requestResponse.status, 200);
-  assert.match(await requestResponse.text(), /WACHTWOORD VERGETEN/i);
-
-  const tokenResponse = await render("/beheer/wachtwoord-herstellen?token=test");
-  assert.equal(tokenResponse.status, 200);
-  assert.match(await tokenResponse.text(), /Herstellink controleren/i);
-});
-
 test("keeps staff password recovery single-use and enumeration-safe", async () => {
   const [router, schema, hooks] = await Promise.all([
     readFile(new URL("../backend/public/index.php", import.meta.url), "utf8"),
@@ -99,32 +172,16 @@ test("keeps staff password recovery single-use and enumeration-safe", async () =
   assert.match(hooks, /api\/auth\/password-reset\/complete/);
 });
 
-test("server-renders the public presentation directly", async () => {
+test("pre-renders the public presentation", async () => {
   const response = await render("/presentatie");
   assert.equal(response.status, 200);
   assert.match(await response.text(), /Live presentatie laden/i);
 });
 
-test("server-renders the public tournament page directly", async () => {
+test("pre-renders the public tournament page", async () => {
   const response = await render("/toernooi");
   assert.equal(response.status, 200);
   assert.match(await response.text(), /Toernooipagina laden/i);
-});
-
-test("server-renders the payment confirmation directly", async () => {
-  const response = await render("/inschrijven/bevestiging?token=test");
-  assert.equal(response.status, 200);
-  assert.match(await response.text(), /BETALING CONTROLEREN/i);
-});
-
-test("server-renders player self-service directly", async () => {
-  const requestResponse = await render("/mijn-inschrijving");
-  assert.equal(requestResponse.status, 200);
-  assert.match(await requestResponse.text(), /MIJN INSCHRIJVING/i);
-
-  const tokenResponse = await render("/mijn-inschrijving?token=test");
-  assert.equal(tokenResponse.status, 200);
-  assert.match(await tokenResponse.text(), /LINK CONTROLEREN/i);
 });
 
 test("keeps secure player links single-use and enumeration-safe", async () => {

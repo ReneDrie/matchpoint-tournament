@@ -369,3 +369,23 @@ INSERT INTO courts (tournament_id, name, sort_order) VALUES
 INSERT INTO sponsor_tiers (tournament_id, name, cost_cents, included_players, sort_order) VALUES
   (@tournament_id, 'Hoofdsponsor', 0, 4, 1),
   (@tournament_id, 'Subsponsor', 0, 2, 2);
+
+-- Applied migrations. schema.sql is always the result of every migration, so a database created
+-- from this file starts with all of them recorded and bin/migrate.php has nothing to do.
+CREATE TABLE schema_migrations (
+  version VARCHAR(120) NOT NULL PRIMARY KEY,
+  applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO schema_migrations (version) VALUES
+  ('001_baseline'),
+  ('002_editions_and_auth'),
+  ('003_legacy_constraints'),
+  ('004_sponsored_players'),
+  ('005_tournament_settings'),
+  ('006_manual_draw'),
+  ('007_schedule_automation'),
+  ('008_presentation_slide_types'),
+  ('009_sponsor_packages'),
+  ('010_staff_password_resets'),
+  ('011_email_log_hardening');

@@ -8,7 +8,6 @@ const mono = Geist_Mono({ variable: "--font-mono", subsets: ["latin"] });
 export const metadata: Metadata = {
   title: "Matchpoint Tournament",
   description: "Inschrijving, wedstrijdbeheer en live presentatie voor het Matchpoint tennistoernooi.",
-  icons: { icon: "/favicon.svg" },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

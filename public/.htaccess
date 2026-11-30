@@ -1,0 +1,20 @@
+# Matchpoint Tournament — static frontend on Apache (TransIP).
+# This file is copied into the export (out/) and uploaded with it.
+# Every route is a folder with an index.html, so deep links and refreshes need no rewrite
+# rules: Apache redirects /beheer/deelnemers to /beheer/deelnemers/ and keeps the query string.
+
+Options -Indexes
+DirectoryIndex index.html
+ErrorDocument 404 default
+
+<IfModule mod_headers.c>
+  # The API in api/ sets its own headers, so everything here excludes it.
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" "expr=%{REQUEST_URI} !~ m#/api/#"
+  Header always set X-Content-Type-Options "nosniff" "expr=%{REQUEST_URI} !~ m#/api/#"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin" "expr=%{REQUEST_URI} !~ m#/api/#"
+  Header always set Content-Security-Policy "frame-ancestors 'none'" "expr=%{REQUEST_URI} !~ m#/api/#"
+  # HTML must always be revalidated so a new upload is picked up at once.
+  Header set Cache-Control "no-cache" "expr=%{REQUEST_URI} !~ m#/(api|_next/static)/#"
+  # Hashed build assets never change.
+  Header set Cache-Control "public, max-age=31536000, immutable" "expr=%{REQUEST_URI} =~ m#/_next/static/#"
+</IfModule>

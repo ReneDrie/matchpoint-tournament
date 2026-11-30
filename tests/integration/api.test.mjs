@@ -44,6 +44,38 @@ function sql(query) {
   ).trim();
 }
 
+function sqlRoot(query) {
+  return execFileSync(
+    "docker",
+    [
+      "compose",
+      "-p",
+      project,
+      "-f",
+      composeFile,
+      "exec",
+      "-T",
+      "database-test",
+      "mysql",
+      "-uroot",
+      "-pintegration-root-only",
+      "-N",
+      "-B",
+      "-e",
+      query,
+    ],
+    { cwd: new URL("../..", import.meta.url), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+  ).trim();
+}
+
+function php(...args) {
+  try {
+    return { status: 0, output: compose("exec", "-T", ...args) };
+  } catch (error) {
+    return { status: error.status, output: `${error.stdout ?? ""}${error.stderr ?? ""}` };
+  }
+}
+
 function applySqlFile(path) {
   execFileSync(
     "docker",
@@ -409,6 +441,108 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
         ),
         "varchar(40)",
       );
+    });
+
+    await t.test("serves only the front controller, with security headers and configured URLs", async () => {
+      const health = await fetch(`${apiUrl}/api/health`);
+      assert.equal(health.status, 200);
+      assert.match(health.headers.get("strict-transport-security") ?? "", /max-age=31536000/);
+      assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(health.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+      assert.match(health.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+      assert.equal(health.headers.get("access-control-allow-origin"), "http://localhost:3000");
+
+      for (const path of [
+        "/vendor/autoload.php",
+        "/database/schema.sql",
+        "/bin/migrate.php",
+        "/.env",
+        "/src/Auth.php",
+        "/bootstrap.php",
+      ]) {
+        const probe = await fetch(`${apiUrl}${path}`);
+        assert.equal(probe.status, 404, path);
+        assert.deepEqual(await probe.json(), { error: "Route niet gevonden" }, path);
+      }
+      for (const path of ["/uploads/sponsors/evil.php", "/app-root.example.php", "/.user.ini", "/.htaccess"]) {
+        assert.equal((await fetch(`${apiUrl}${path}`)).status, 403, path);
+      }
+
+      const upload = await fetch(`${apiUrl}/uploads/.gitkeep`);
+      assert.equal(upload.headers.get("x-content-type-options"), "nosniff");
+      assert.match(upload.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+
+      const registration = await request("/api/registrations", {
+        method: "POST",
+        json: {
+          name: "Url Player",
+          email: "url-player@matchpoint.test",
+          phone: "+31612345678",
+          date_of_birth: "1990-01-01",
+          knltb_number: "12345678",
+          entrance_song_query: "x",
+          accept_privacy: true,
+          accept_terms: true,
+        },
+      });
+      assert.equal(registration.response.status, 201, JSON.stringify(registration.payload));
+      assert.match(
+        new URL(registration.payload.checkout_url).searchParams.get("redirect_url") ?? "",
+        /^http:\/\/localhost:3000\/tournament\/inschrijven\/bevestiging\?token=[a-f0-9]{64}$/,
+      );
+    });
+
+    await t.test("keeps a 30-minute link valid for exactly 30 minutes when MySQL is not on UTC", async () => {
+      assert.equal(sql("SELECT @@session.time_zone"), "+05:00");
+      const email = "integration-player@matchpoint.test";
+      sql("DELETE FROM rate_limits");
+      await request("/api/players/access-link", { method: "POST", json: { email } });
+      const token = linkToken(lastMail("player_access_link", email));
+      const minutes = Number(
+        sql(
+          "SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), expires_at) / 60 FROM player_access_tokens ORDER BY id DESC LIMIT 1",
+        ),
+      );
+      assert.ok(minutes > 29.5 && minutes <= 30, `link verloopt over ${minutes} minuten`);
+
+      sql("UPDATE player_access_tokens SET expires_at = expires_at - INTERVAL 29 MINUTE ORDER BY id DESC LIMIT 1");
+      assert.equal((await request(`/api/players/me?token=${token}`)).response.status, 200);
+      sql("UPDATE player_access_tokens SET expires_at = expires_at - INTERVAL 2 MINUTE ORDER BY id DESC LIMIT 1");
+      assert.equal((await request(`/api/players/me?token=${token}`)).response.status, 410);
+    });
+
+    await t.test("builds the same schema from migrations as from schema.sql", async () => {
+      sqlRoot(
+        "CREATE DATABASE matchpoint_migrated CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL ON matchpoint_migrated.* TO 'matchpoint_test'@'%'",
+      );
+      const migrated = ["-e", "DB_DATABASE=matchpoint_migrated", "api-test", "php"];
+      const first = php(...migrated, "bin/migrate.php");
+      assert.equal(first.status, 0, first.output);
+      assert.match(first.output, /toegepast\s+001_baseline/);
+      assert.match(first.output, /geregistreerd\s+010_staff_password_resets/);
+      assert.match(first.output, /toegepast\s+011_email_log_hardening/);
+
+      const second = php(...migrated, "bin/migrate.php");
+      assert.equal(second.status, 0, second.output);
+      assert.match(second.output, /Niets toe te passen/);
+
+      const diff = php("api-test", "php", "bin/schema-diff.php", "matchpoint_test", "matchpoint_migrated");
+      assert.equal(diff.status, 0, diff.output);
+      assert.match(diff.output, /Geen verschillen/);
+
+      // A database created from schema.sql has every migration recorded already.
+      const fromSchema = php("api-test", "php", "bin/migrate.php");
+      assert.equal(fromSchema.status, 0, fromSchema.output);
+      assert.match(fromSchema.output, /Niets toe te passen/);
+
+      // A database with tables but without bookkeeping is refused until it is baselined.
+      sqlRoot("DROP TABLE matchpoint_migrated.schema_migrations");
+      const refused = php(...migrated, "bin/migrate.php");
+      assert.equal(refused.status, 1);
+      assert.match(refused.output, /--baseline=NNN/);
+      const baselined = php(...migrated, "bin/migrate.php", "--baseline=011");
+      assert.equal(baselined.status, 0, baselined.output);
+      assert.equal(php("api-test", "php", "bin/schema-diff.php", "matchpoint_test", "matchpoint_migrated").status, 0);
     });
 
     await t.test("requires CSRF for logout and revokes the session", async () => {

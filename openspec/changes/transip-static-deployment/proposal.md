@@ -40,13 +40,13 @@ The plan and README say the frontend is published as static files under `/tourna
   - Only `backend/public` is web-exposed, at `/tournament/api`.
   - Introduce separate `PUBLIC_APP_URL`, `API_BASE_URL` and `UPLOADS_BASE_URL`.
 - **Server hardening.**
-  - Add a production `php.ini`/`.user.ini` with `display_errors=0`, upload limits and `date.timezone=Europe/Amsterdam`.
+  - Add a production `php.ini`/`.user.ini` with `display_errors=0`, upload limits and `date.timezone=UTC`.
   - Set MySQL session `time_zone` on connect.
   - Send security headers: HSTS, nosniff, `frame-ancestors 'none'` and Referrer-Policy.
 - **Reproducible dependencies.** Commit `composer.lock`.
 - **Database migrations.**
   - Add a `001_baseline.sql`, a `schema_migrations` table and a `bin/migrate.php` runner.
-  - Add an alignment migration that brings upgraded databases to the `schema.sql` structure.
+  - Refuse databases without migration bookkeeping until they are checked and baselined (no prototype database exists, so no alignment migration is needed; see design.md).
   - Add a CI-able schema diff check.
 - **Remove unused starter scaffolding:** drizzle, `db/`, `examples/d1`, `worker/`, `.openai/`, `app/chatgpt-auth.ts`, the Cloudflare plugin.
 - **Deployment docs.** Write `docs/DEPLOYMENT_TRANSIP.md` with build, upload, environment, cron and rollback steps.

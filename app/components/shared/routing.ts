@@ -19,10 +19,12 @@ const frontendBasePath = (process.env.NEXT_PUBLIC_BASE_PATH ?? "").replace(/\/$/
 export const routeHref = (path: string) => `${frontendBasePath}${path === "/" ? "" : path}` || "/";
 
 export function viewFromPath(pathname: string): View {
-  const withoutBase =
+  const withoutPrefix =
     frontendBasePath && pathname.startsWith(frontendBasePath)
       ? pathname.slice(frontendBasePath.length) || "/"
       : pathname;
+  // The static export serves /beheer/deelnemers/ (trailing slash); routes are defined without it.
+  const withoutBase = withoutPrefix.replace(/\/+$/, "") || "/";
   if (withoutBase === "/" || withoutBase === "/inschrijven") return "registration";
   return (Object.entries(viewRoutes).find(([, path]) => path === withoutBase)?.[0] as View | undefined) ?? "overview";
 }

@@ -9,16 +9,25 @@ use Matchpoint\Http;
 use Matchpoint\Mail;
 use Matchpoint\PaymentGateway;
 use Matchpoint\RateLimiter;
+use Matchpoint\Urls;
 use Matchpoint\Xlsx;
 
-require dirname(__DIR__) . '/vendor/autoload.php';
+// Only this folder is web-exposed. The application root (src/, vendor/, bin/, database/, .env)
+// may live elsewhere: set APP_ROOT, or put an app-root.php next to this file (see app-root.example.php).
+$appRoot = getenv('APP_ROOT') ?: (is_file(__DIR__ . '/app-root.php') ? require __DIR__ . '/app-root.php' : dirname(__DIR__));
+require rtrim((string)$appRoot, '/') . '/bootstrap.php';
 
 header('Content-Type: application/json; charset=utf-8');
-header('Access-Control-Allow-Origin: ' . (getenv('FRONTEND_URL') ?: 'http://localhost:3000'));
+header('Access-Control-Allow-Origin: ' . Urls::frontendOrigin());
+header('Vary: Origin');
 header('Access-Control-Allow-Credentials: true');
 header('Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token');
 header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
 header('Cache-Control: no-store');
+header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: strict-origin-when-cross-origin');
+header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'");
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
@@ -375,9 +384,7 @@ function scheduleDateTime(mixed $value): string
 
 function publicAssetUrl(?string $path): ?string
 {
-    if (!$path) return null;
-    if (preg_match('#^https?://#', $path)) return $path;
-    return rtrim(getenv('APP_URL') ?: '', '/') . '/' . ltrim($path, '/');
+    return Urls::upload($path);
 }
 
 function sendTransactionalEmail(PDO $db, ?int $tournamentId, ?int $userId, string $messageType, string $recipient, string $subject, string $html, array $metadata): string
@@ -415,9 +422,7 @@ function reconcileMolliePayment(PDO $db, object $payment, array $stored): void
     if ($payment->isPaid() && !$wasPaid) {
         $db->prepare("UPDATE players SET registration_status = 'confirmed', payment_reservation_expires_at = NULL WHERE id = ?")->execute([(int)$stored['player_id']]);
         $manageToken = Auth::issuePlayerToken($db, (int)$stored['player_id']);
-        $frontend = rtrim(getenv('FRONTEND_URL') ?: 'http://localhost:3000', '/');
-        $base = trim(getenv('NEXT_PUBLIC_BASE_PATH') ?: getenv('APP_BASE_PATH') ?: '', '/');
-        $manageUrl = $frontend . ($base ? '/' . $base : '') . '/mijn-inschrijving?token=' . $manageToken;
+        $manageUrl = Urls::frontend('/mijn-inschrijving?token=' . $manageToken);
         $subject = 'Je inschrijving voor ' . $stored['tournament_name'] . ' is bevestigd';
         $html = '<h1>Je bent ingeschreven</h1><p>Hallo ' . htmlspecialchars($stored['player_name']) . ', je betaling is ontvangen en je inschrijving voor ' . htmlspecialchars($stored['tournament_name']) . ' is bevestigd.</p><p><a href="' . htmlspecialchars($manageUrl) . '">Bekijk of wijzig je inschrijving</a></p><p>Deze persoonlijke link is eenmalig te gebruiken en 30 minuten geldig.</p>';
         sendTransactionalEmail($db, (int)$stored['tournament_id'], null, 'payment_confirmation', $stored['email'], $subject, $html, ['payment_id' => (int)$stored['id'], 'player_id' => (int)$stored['player_id']]);
@@ -575,9 +580,7 @@ try {
                 $resetId = (int)$db->lastInsertId();
                 $db->commit();
 
-                $frontend = rtrim(getenv('FRONTEND_URL') ?: 'http://localhost:3000', '/');
-                $frontendBase = trim(getenv('NEXT_PUBLIC_BASE_PATH') ?: getenv('APP_BASE_PATH') ?: '', '/');
-                $resetUrl = $frontend . ($frontendBase ? '/' . $frontendBase : '') . '/beheer/wachtwoord-herstellen?token=' . $token;
+                $resetUrl = Urls::frontend('/beheer/wachtwoord-herstellen?token=' . $token);
                 $html = '<h1>Nieuw wachtwoord instellen</h1><p>Hallo ' . htmlspecialchars($account['name']) . ', er is gevraagd om het wachtwoord van je Matchpoint-account te herstellen.</p><p><a href="' . htmlspecialchars($resetUrl) . '">Stel een nieuw wachtwoord in</a></p><p>Deze eenmalige link is 30 minuten geldig. Heb je dit niet aangevraagd? Dan hoef je niets te doen.</p>';
                 $mailStatus = sendTransactionalEmail($db, null, null, 'staff_password_reset', $account['email'], 'Herstel je Matchpoint-wachtwoord', $html, ['password_reset_id' => $resetId, 'expires_at' => $expiresAt]);
                 Audit::record($db, 'auth.password_reset_requested', 'user', (int)$account['id'], null, null, ['mail_status' => $mailStatus]);
@@ -654,9 +657,7 @@ try {
         )->execute([$user['id'], $name, $email, $role, hash('sha256', $token), $expiresAt]);
         $invitationId = (int)$db->lastInsertId();
         Audit::record($db, 'staff.invited', 'staff_invitation', $invitationId, $user['id'], null, ['email' => $email, 'role' => $role]);
-        $frontend = rtrim(getenv('FRONTEND_URL') ?: 'http://localhost:3000', '/');
-        $frontendBase = trim(getenv('NEXT_PUBLIC_BASE_PATH') ?: getenv('APP_BASE_PATH') ?: '', '/');
-        $acceptUrl = $frontend . ($frontendBase ? '/' . $frontendBase : '') . '/beheer/uitnodiging?token=' . $token;
+        $acceptUrl = Urls::frontend('/beheer/uitnodiging?token=' . $token);
         $mailStatus = sendTransactionalEmail($db, null, (int)$user['id'], 'staff_invitation', $email, 'Uitnodiging voor Matchpoint Tournament', '<h1>Je bent uitgenodigd</h1><p>Hallo ' . htmlspecialchars($name) . ', maak je ' . ($role === 'administrator' ? 'Administrator' : 'Host') . '-account aan via <a href="' . htmlspecialchars($acceptUrl) . '">deze veilige link</a>. De link is 24 uur geldig.</p>', ['invitation_id' => $invitationId, 'role' => $role]);
         $response = ['invitation_id' => $invitationId, 'expires_at' => $expiresAt, 'email_status' => $mailStatus];
         if (in_array(getenv('APP_ENV'), ['local', 'testing'], true)) $response['accept_url'] = $acceptUrl;
@@ -1912,9 +1913,7 @@ try {
             $player = $statement->fetch();
             if ($player) {
                 $token = Auth::issuePlayerToken($db, (int)$player['id']);
-                $frontend = rtrim(getenv('FRONTEND_URL') ?: 'http://localhost:3000', '/');
-                $base = trim(getenv('NEXT_PUBLIC_BASE_PATH') ?: getenv('APP_BASE_PATH') ?: '', '/');
-                $manageUrl = $frontend . ($base ? '/' . $base : '') . '/mijn-inschrijving?token=' . $token;
+                $manageUrl = Urls::frontend('/mijn-inschrijving?token=' . $token);
                 $subject = 'Beheer je inschrijving voor ' . $player['tournament_name'];
                 $html = '<h1>Je persoonlijke inschrijflink</h1><p>Hallo ' . htmlspecialchars($player['name']) . ', via onderstaande knop kun je jouw inschrijving bekijken en wijzigen.</p><p><a href="' . htmlspecialchars($manageUrl) . '">Beheer mijn inschrijving</a></p><p>Deze link is eenmalig te gebruiken en 30 minuten geldig. Heb je deze e-mail niet aangevraagd, dan kun je hem negeren.</p>';
                 $mailStatus = sendTransactionalEmail($db, (int)$player['tournament_id'], null, 'player_access_link', $player['email'], $subject, $html, ['player_id' => (int)$player['id']]);
@@ -2038,9 +2037,7 @@ try {
         $expiresAt = (new DateTimeImmutable('+48 hours'))->format('Y-m-d H:i:s');
         $db->prepare("UPDATE waitlist_entries SET status = 'invited', invitation_token_hash = ?, invited_at = NOW(), invitation_expires_at = ? WHERE id = ?")
             ->execute([hash('sha256', $token), $expiresAt, $entryId]);
-        $frontend = rtrim(getenv('FRONTEND_URL') ?: 'http://localhost:3000', '/');
-        $base = trim(getenv('NEXT_PUBLIC_BASE_PATH') ?: getenv('APP_BASE_PATH') ?: '', '/');
-        $inviteUrl = $frontend . ($base ? '/' . $base : '') . '/inschrijven?uitnodiging=' . $token;
+        $inviteUrl = Urls::frontend('/inschrijven?uitnodiging=' . $token);
         $subject = 'Er is een plek vrij voor ' . $entry['tournament_name'];
         $html = '<h1>Je kunt je inschrijven</h1><p>Hallo ' . htmlspecialchars($entry['name']) . ', er is een plek vrijgekomen voor ' . htmlspecialchars($entry['tournament_name']) . '.</p><p><a href="' . htmlspecialchars($inviteUrl) . '">Schrijf je binnen 48 uur in</a></p>';
         $mailStatus = sendTransactionalEmail($db, (int)$entry['tournament_id'], (int)$user['id'], 'waitlist_invitation', $entry['email'], $subject, $html, ['waitlist_entry_id' => $entryId, 'expires_at' => $expiresAt]);
@@ -2107,17 +2104,14 @@ try {
         if ($invitation) $db->prepare("UPDATE waitlist_entries SET status = 'registered', invitation_token_hash = NULL WHERE id = ?")->execute([(int)$invitation['id']]);
 
         $amount = number_format(((int)$tournament['registration_price_cents']) / 100, 2, '.', '');
-        $appUrl = rtrim(getenv('APP_URL') ?: 'http://localhost:8080', '/');
-        $frontendUrl = rtrim(getenv('FRONTEND_URL') ?: 'http://localhost:3000', '/');
-        $frontendBase = trim(getenv('NEXT_PUBLIC_BASE_PATH') ?: getenv('APP_BASE_PATH') ?: '', '/');
         $statusToken = Auth::issuePlayerToken($db, $playerId, 'payment_retry', '+24 hours');
         $paymentParameters = [
             'amount' => ['currency' => $tournament['currency'], 'value' => $amount],
             'description' => "{$tournament['name']} inschrijving #{$playerId}",
-            'redirectUrl' => $frontendUrl . ($frontendBase ? '/' . $frontendBase : '') . '/inschrijven/bevestiging?token=' . $statusToken,
+            'redirectUrl' => Urls::frontend('/inschrijven/bevestiging?token=' . $statusToken),
             'metadata' => ['player_id' => $playerId, 'tournament_id' => (int)$tournament['id']],
         ];
-        if (getenv('APP_ENV') !== 'local') $paymentParameters['webhookUrl'] = "{$appUrl}/api/payments/mollie-webhook";
+        if (getenv('APP_ENV') !== 'local') $paymentParameters['webhookUrl'] = Urls::api('/payments/mollie-webhook');
         $payment = PaymentGateway::create($paymentParameters);
         $db->prepare("INSERT INTO payments (player_id, provider, provider_payment_id, amount_cents, currency, status) VALUES (?, 'mollie', ?, ?, ?, ?)")
             ->execute([$playerId, $payment->id, (int)$tournament['registration_price_cents'], $tournament['currency'], $payment->status]);

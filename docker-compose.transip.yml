@@ -1,0 +1,35 @@
+# Local rehearsal of the TransIP deployment. It serves the release/ folder built by
+# `npm run release` in the production layout: static frontend at /tournament, the API front
+# controller at /tournament/api, and the application root outside the web root.
+#
+#   NEXT_PUBLIC_API_URL=http://localhost:18088/tournament npm run release
+#   docker compose -f docker-compose.transip.yml up --build -d
+#   docker compose -f docker-compose.transip.yml exec web php /srv/matchpoint/bin/migrate.php
+#   open http://localhost:18088/tournament/
+services:
+  web:
+    build: ./backend
+    ports:
+      - "18088:80"
+    volumes:
+      - ./release/public_html:/srv/public_html
+      - ./release/matchpoint:/srv/matchpoint
+      - ./deploy/rehearsal/apache.conf:/etc/apache2/sites-available/000-default.conf:ro
+      - ./deploy/rehearsal/app-root.php:/srv/public_html/tournament/api/app-root.php:ro
+      - ./deploy/rehearsal/env:/srv/matchpoint/.env:ro
+    depends_on:
+      database:
+        condition: service_healthy
+
+  database:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: matchpoint_rehearsal
+      MYSQL_USER: matchpoint_rehearsal
+      MYSQL_PASSWORD: matchpoint_rehearsal
+      MYSQL_ROOT_PASSWORD: rehearsal-root-only
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-umatchpoint_rehearsal", "-pmatchpoint_rehearsal"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

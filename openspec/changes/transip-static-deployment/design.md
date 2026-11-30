@@ -35,6 +35,16 @@
   - An alignment migration adds the missing FKs and indexes. Its preflight SELECTs report orphan rows before the FKs are added.
 - **Schema diff check.** `bin/schema-diff.php` compares `information_schema` between two databases. It runs in the integration Docker setup.
 
+## Decisions taken during implementation (30 November 2026)
+
+- **Spike 1.1: switched to plain Next.js static export.** vinext 0.0.50 exports all routes without a base path, but with `basePath=/tournament` its prerender requests omit the prefix and every route is skipped. Next.js 16 was already a dependency and exports all 18 routes. vinext, Vite, the Cloudflare plugin and Wrangler are removed; `npm run dev` is now `next dev`.
+- **`trailingSlash: true`.** Each route is a folder with `index.html`, so Apache serves deep links without rewrite rules. Next also writes a folder per route for its data files, which made the `.html` + rewrite variant loop with `mod_dir`.
+- **`NEXT_PUBLIC_API_URL` is the URL in front of `/api`** (the frontend appends `/api/...` in every call), while the backend's `API_BASE_URL` includes `/api`. Renaming the frontend variable would touch every hook, so the difference is documented instead.
+- **App root lookup.** `index.php` takes `APP_ROOT` from the environment, else from an `app-root.php` next to it, else its parent folder. The `.env` file lives in the app root, so it cannot say where the app root is.
+- **No alignment migration and no time-zone conversion migration.** No database exists that was upgraded from the prototype: nothing is deployed and there is no local database volume. Every environment so far ran PHP and MySQL in UTC, so stored values are already UTC. The runner refuses a database that has tables but no `schema_migrations` and asks for `--baseline=NNN` after a `schema-diff` check.
+- **`schema.sql` records all migrations.** A database created from it (local Docker, phpMyAdmin import) has nothing pending. A unit test and an integration test keep the two paths identical.
+- **Release and rehearsal.** `npm run release` builds the upload folders; `docker-compose.transip.yml` serves them in the production layout, with configuration only from the `.env` file.
+
 ## Risks / Trade-offs
 
 - [vinext export gaps] → The spike happens first, and the fallback is plain Next.js.
