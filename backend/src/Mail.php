@@ -18,6 +18,7 @@ final class Mail
         'broadcast',
         'staff_invitation',
         'staff_password_reset',
+        'staff_password_changed',
         'refund_required_notice',
     ];
 

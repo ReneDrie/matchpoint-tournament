@@ -1,4 +1,4 @@
-import type { Player } from "../shared/types";
+import type { ListedPlayer } from "../shared/types";
 
 export function PlayerTable({
   rows,
@@ -6,12 +6,14 @@ export function PlayerTable({
   onEdit,
   compact = false,
 }: {
-  rows: Player[];
-  onCheckIn?: (player: Player) => void;
-  onEdit?: (player: Player) => void;
+  rows: ListedPlayer[];
+  onCheckIn?: (player: ListedPlayer) => void;
+  onEdit?: (player: ListedPlayer) => void;
   compact?: boolean;
 }) {
   const visibleRows = compact ? rows.slice(0, 4) : rows;
+  // Hosts receive no email, KNLTB number, ratings or entrance song; their table leaves those out.
+  const detailed = rows.some((player) => player.email !== undefined);
   if (visibleRows.length === 0)
     return (
       <div className="empty-state">
@@ -35,9 +37,9 @@ export function PlayerTable({
         <thead>
           <tr>
             <th>Deelnemer</th>
-            <th>KNLTB / speelsterkte</th>
+            {detailed && <th>KNLTB / speelsterkte</th>}
             <th>Betaalstatus</th>
-            <th>Opkomstnummer</th>
+            {detailed && <th>Opkomstnummer</th>}
             <th>Acties</th>
           </tr>
         </thead>
@@ -57,27 +59,32 @@ export function PlayerTable({
                   <div>
                     <strong>{player.name}</strong>
                     <small>
-                      {player.email} · {player.phone}
-                      {player.sponsor_name ? ` · Sponsor: ${player.sponsor_name}` : ""}
+                      {[player.email, player.phone, player.sponsor_name ? `Sponsor: ${player.sponsor_name}` : null]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </small>
                   </div>
                 </div>
               </td>
-              <td>{player.knltb_number || `Enkel ${player.singles_rating} / dubbel ${player.doubles_rating}`}</td>
+              {detailed && (
+                <td>{player.knltb_number || `Enkel ${player.singles_rating} / dubbel ${player.doubles_rating}`}</td>
+              )}
               <td>
                 <span className={`status ${player.registration_status === "confirmed" ? "paid" : "pending"}`}>
                   {statusLabel(player.registration_status)}
                 </span>
               </td>
-              <td>
-                {player.entrance_song_url ? (
-                  <a className="song" href={player.entrance_song_url} target="_blank" rel="noreferrer">
-                    ♫ {player.entrance_song_query}
-                  </a>
-                ) : (
-                  <span>{player.entrance_song_query}</span>
-                )}
-              </td>
+              {detailed && (
+                <td>
+                  {player.entrance_song_url ? (
+                    <a className="song" href={player.entrance_song_url} target="_blank" rel="noreferrer">
+                      ♫ {player.entrance_song_query}
+                    </a>
+                  ) : (
+                    <span>{player.entrance_song_query}</span>
+                  )}
+                </td>
+              )}
               <td>
                 <div className="row-actions">
                   {onCheckIn && (

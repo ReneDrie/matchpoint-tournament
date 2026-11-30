@@ -4,7 +4,7 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Inschrijving en betaling gehard (OpenSpec-change `harden-registration-checkout`)
+**Laatste afgeronde feature:** Beheer en accounts gehard (OpenSpec-change `harden-staff-security`)
 
 ## Statuslegenda
 
@@ -14,9 +14,9 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 ## Huidige volgende stap
 
-### `harden-staff-security`, en staging op TransIP zodra de gegevens er zijn
+### `fix-event-day-displays`, en staging op TransIP zodra de gegevens er zijn
 
-Inschrijving en betaling zijn gehard (backlog P0 #1). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `harden-staff-security`. Mollie kent geen vervaltijd die we bij het aanmaken kunnen meegeven; afgesproken is dat de regel voor late betalingen dat opvangt. Staging op TransIP wacht op de accountgegevens.
+Beheer en accounts zijn gehard (`harden-staff-security`, backlog P0 #3). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `fix-event-day-displays` (backlog P0 #2 en #4). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's.
 
 ## 0. Technische basis en beheerinterface
 
@@ -182,10 +182,22 @@ Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `match
 ### Nog nodig
 
 - ✅ Geautomatiseerde integratietests voor registratiecapaciteit, betaling, webhook-idempotentie, rollen, CSRF en sessie-intrekking.
+- ✅ Geautomatiseerde integratietests voor inlog- en herstellimieten, accountbeheer, sessies, Host-gegevens, export en SVG-uploads.
 - ✅ Geautomatiseerde integratietests voor bracketprogressie: publicatie, byes, doorstroming, correctie met impact, verouderde tik, wissen, walkover, afmelden, reset en vergrendeling.
 - ⬜ Back-up- en herstelprocedure.
 - ⬜ Privacyretentie en anonimisatietaak activeren.
-- ⬜ Securityreview.
+- 🟡 Securityreview. De bevindingen uit de audit van november 2026 zijn opgelost:
+  - inloglimiet op het genormaliseerde e-mailadres, plus per account (20 per uur) en per IP (50 per uur); onbekende accounts kosten even veel rekentijd;
+  - limieten tellen atomair; `X-Forwarded-For` telt alleen achter een proxy uit `TRUSTED_PROXIES`;
+  - wachtwoordherstel: per adres stilletjes geen mail meer na 3 per 30 minuten, tokencontroles maximaal 20 per 15 minuten per IP, en een mail na een gewijzigd wachtwoord;
+  - Administrators kunnen elkaar (de)activeren, behalve zichzelf en de laatste actieve Administrator; sessies en uitnodigingen kunnen worden ingetrokken;
+  - SVG-logo's via een allowlist-sanitizer, uploads met `nosniff` en een sandbox-CSP, en `bin/revalidate-logos.php` voor oude logo's;
+  - CSV-export zonder formule-injectie, en iedere export in de auditlog;
+  - Hosts krijgen alleen naam, spelersnummer, status, check-in en telefoonnummer;
+  - sessiecookie `Secure` buiten `local`/`testing`; `last_seen_at` hooguit eens per 5 minuten.
+
+  Nog open: een externe review vóór livegang, en 2FA (bewust buiten scope).
+
 - ⬜ Draaiboek voor de wedstrijddag.
 - 🟡 Staging onder `/tournament` op TransIP: procedure en release staan klaar en zijn lokaal doorlopen; uitvoeren op het echte account wacht op de TransIP-gegevens.
 - ⬜ Productieconfiguratie voor Mollie, Brevo, HTTPS en database.

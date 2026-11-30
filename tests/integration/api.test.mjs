@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -284,8 +285,8 @@ async function waitForApi() {
   throw new Error("De integration API werd niet binnen 90 seconden beschikbaar.");
 }
 
-async function request(path, { method = "GET", cookie, csrf, json, form } = {}) {
-  const headers = {};
+async function request(path, { method = "GET", cookie, csrf, json, form, headers: extraHeaders = {} } = {}) {
+  const headers = { ...extraHeaders };
   if (cookie) headers.Cookie = cookie;
   if (csrf) headers["X-CSRF-Token"] = csrf;
   let body;
@@ -1367,6 +1368,440 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       });
       assert.equal(shrink.response.status, 422);
       assert.equal(sql(`SELECT capacity FROM tournaments WHERE id = ${BRACKET}`), "64");
+    });
+
+    // ---------- staff security ----------
+    const rateKey = (scope, identifier) => createHash("sha256").update(`${scope}|${identifier}`).digest("hex");
+
+    await t.test(
+      "staff login: whitespace variants share a limit, unknown accounts get 401, passwords stay out of the audit log",
+      async () => {
+        sql("DELETE FROM rate_limits");
+        const variants = [
+          " admin@x.nl",
+          "admin@x.nl ",
+          "ADMIN@x.nl",
+          "Admin@X.nl",
+          " admin@x.nl ",
+          "admin@x.nl",
+          "\tadmin@x.nl",
+          "ADMIN@X.NL",
+        ];
+        for (const email of variants) {
+          const attempt = await request("/api/auth/login", {
+            method: "POST",
+            json: { email, password: "wrong-password" },
+          });
+          assert.equal(attempt.response.status, 401, `${JSON.stringify(email)} gaf ${attempt.response.status}`);
+        }
+        const ninth = await request("/api/auth/login", {
+          method: "POST",
+          json: { email: "admin@x.nl  ", password: "x" },
+        });
+        assert.equal(ninth.response.status, 429);
+
+        // A password typed into the email field is not stored; a real address is.
+        sql("DELETE FROM rate_limits");
+        await request("/api/auth/login", { method: "POST", json: { email: "Hunter2!secret", password: "x" } });
+        const payload = sql(
+          "SELECT COALESCE(payload_json, 'NULL') FROM audit_log WHERE action = 'auth.login_failed' ORDER BY id DESC LIMIT 1",
+        );
+        assert.equal(payload, "NULL");
+        assert.equal(sql("SELECT COUNT(*) FROM audit_log WHERE payload_json LIKE '%Hunter2%'"), "0");
+        assert.match(
+          sql(
+            "SELECT payload_json FROM audit_log WHERE action = 'auth.login_failed' AND payload_json LIKE '%admin@x.nl%' LIMIT 1",
+          ),
+          /"email": ?"admin@x\.nl"/,
+        );
+
+        // The per-account limit holds across IP addresses (20 per hour).
+        sql(
+          `INSERT INTO rate_limits (rate_key, attempts, window_started_at) VALUES ('${rateKey("staff-login-account", adminCredentials.email)}', 20, UTC_TIMESTAMP())`,
+        );
+        const accountLimited = await request("/api/auth/login", { method: "POST", json: adminCredentials });
+        assert.equal(accountLimited.response.status, 429);
+        sql("DELETE FROM rate_limits");
+        // The per-IP limit across accounts (50 per hour).
+        sql(
+          `INSERT INTO rate_limits (rate_key, attempts, window_started_at) VALUES ('${rateKey("staff-login-ip", sql("SELECT ip_address FROM audit_log WHERE action = 'auth.login_failed' ORDER BY id DESC LIMIT 1"))}', 50, UTC_TIMESTAMP())`,
+        );
+        const ipLimited = await request("/api/auth/login", {
+          method: "POST",
+          json: { email: "someone-else@x.nl", password: "x" },
+        });
+        assert.equal(ipLimited.response.status, 429);
+        sql("DELETE FROM rate_limits");
+      },
+    );
+
+    await t.test("staff login: a parallel burst is counted atomically and a forwarding header is ignored", async () => {
+      sql("DELETE FROM rate_limits");
+      const burst = await Promise.all(
+        Array.from({ length: 20 }, () =>
+          request("/api/auth/login", { method: "POST", json: { email: "burst@x.nl", password: "wrong-password" } }),
+        ),
+      );
+      const evaluated = burst.filter((result) => result.response.status === 401).length;
+      assert.ok(evaluated <= 8, `${evaluated} pogingen beoordeeld`);
+      assert.equal(burst.filter((result) => result.response.status === 429).length, 20 - evaluated);
+
+      sql("DELETE FROM rate_limits");
+      const statuses = [];
+      for (let attempt = 1; attempt <= 9; attempt++) {
+        const result = await request("/api/auth/login", {
+          method: "POST",
+          headers: { "X-Forwarded-For": `198.51.100.${attempt}` },
+          json: { email: "spoof@x.nl", password: "wrong-password" },
+        });
+        statuses.push(result.response.status);
+      }
+      assert.deepEqual(statuses, [401, 401, 401, 401, 401, 401, 401, 401, 429]);
+      assert.equal(sql("SELECT COUNT(*) FROM audit_log WHERE ip_address LIKE '198.51.100.%'"), "0");
+      sql("DELETE FROM rate_limits");
+    });
+
+    await t.test(
+      "password reset: a spent per-address limit drops mail silently, the owner can reset later and is notified",
+      async () => {
+        sql("DELETE FROM rate_limits");
+        const email = adminCredentials.email;
+        const mailsBefore = () =>
+          outbox().filter((entry) => entry.message_type === "staff_password_reset" && entry.recipient === email).length;
+        const before = mailsBefore();
+        for (let attempt = 1; attempt <= 4; attempt++) {
+          const result = await request("/api/auth/password-reset/request", { method: "POST", json: { email } });
+          assert.equal(result.response.status, 202);
+        }
+        assert.equal(mailsBefore(), before + 3, "de vierde aanvraag verstuurt geen mail");
+
+        // After the window the owner gets a new mail.
+        sql(
+          "UPDATE rate_limits SET window_started_at = UTC_TIMESTAMP() - INTERVAL 31 MINUTE, blocked_until = UTC_TIMESTAMP() - INTERVAL 1 SECOND",
+        );
+        const later = await request("/api/auth/password-reset/request", { method: "POST", json: { email } });
+        assert.equal(later.response.status, 202);
+        assert.equal(mailsBefore(), before + 4);
+
+        const token = linkToken(lastMail("staff_password_reset", email));
+        const completed = await request("/api/auth/password-reset/complete", {
+          method: "POST",
+          json: { token, password: adminCredentials.password },
+        });
+        assert.equal(completed.response.status, 200);
+        const notice = lastMail("staff_password_changed", email);
+        assert.doesNotMatch(notice.html, /href=|token/i);
+        assert.notEqual(
+          sql(
+            `SELECT COUNT(*) FROM email_messages WHERE message_type = 'staff_password_changed' AND recipient_email = '${email}'`,
+          ),
+          "0",
+        );
+        sql("DELETE FROM rate_limits");
+      },
+    );
+
+    await t.test("token checks are limited to 20 per 15 minutes per IP", async () => {
+      sql("DELETE FROM rate_limits");
+      const statuses = [];
+      for (let attempt = 0; attempt < 21; attempt++) {
+        statuses.push((await request(`/api/auth/password-reset?token=${"0".repeat(64)}`)).response.status);
+      }
+      assert.deepEqual(new Set(statuses.slice(0, 20)), new Set([410]));
+      assert.equal(statuses[20], 429);
+      const accept = await request("/api/auth/invitations/accept", {
+        method: "POST",
+        json: { token: "0".repeat(64), password: "x".repeat(12) },
+      });
+      assert.equal(accept.response.status, 429);
+      sql("DELETE FROM rate_limits");
+    });
+
+    await t.test(
+      "staff lifecycle: explicit is_active, no self or last-admin lockout, session and invitation revocation",
+      async () => {
+        sql("DELETE FROM rate_limits");
+        const admin = await login(adminCredentials);
+        const host = await createHost(admin, "lifecycle-host@matchpoint.test");
+        const staff = async () => (await request("/api/admin/staff", { cookie: admin.cookie })).payload;
+        const hostId = (await staff()).users.find((user) => user.email === "lifecycle-host@matchpoint.test").id;
+
+        const empty = await request(`/api/admin/staff/${hostId}`, {
+          method: "PATCH",
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          json: {},
+        });
+        assert.equal(empty.response.status, 422);
+        const stringly = await request(`/api/admin/staff/${hostId}`, {
+          method: "PATCH",
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          json: { is_active: "false" },
+        });
+        assert.equal(stringly.response.status, 422);
+        assert.equal(sql(`SELECT is_active FROM users WHERE id = ${hostId}`), "1");
+
+        const self = await request(`/api/admin/staff/${admin.user.id}`, {
+          method: "PATCH",
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          json: { is_active: false },
+        });
+        assert.equal(self.response.status, 409);
+
+        // Administrators can deactivate other Administrators; the last one stays protected.
+        // Only the integration Administrator and the one created here are active in this test.
+        sql(
+          "UPDATE users SET is_active = 0 WHERE role = 'administrator' AND email <> 'integration-admin@matchpoint.test'",
+        );
+        const invitation = await request("/api/auth/invitations", {
+          method: "POST",
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          json: { name: "Lifecycle Admin", email: "lifecycle-admin@matchpoint.test", role: "administrator" },
+        });
+        assert.equal(invitation.response.status, 201, JSON.stringify(invitation.payload));
+        const secondToken = new URL(invitation.payload.accept_url).searchParams.get("token");
+        await request("/api/auth/invitations/accept", {
+          method: "POST",
+          json: { token: secondToken, password: "SecondAdmin2027!" },
+        });
+        const second = await login({ email: "lifecycle-admin@matchpoint.test", password: "SecondAdmin2027!" });
+        const deactivateFirst = await request(`/api/admin/staff/${admin.user.id}`, {
+          method: "PATCH",
+          cookie: second.cookie,
+          csrf: second.csrf,
+          json: { is_active: false },
+        });
+        assert.equal(deactivateFirst.response.status, 200);
+        assert.equal((await request("/api/auth/me", { cookie: admin.cookie })).response.status, 401);
+        // Now `second` is the only active Administrator: deactivating it is refused.
+        const onlyOne = await request(`/api/admin/staff/${second.user.id}`, {
+          method: "PATCH",
+          cookie: second.cookie,
+          csrf: second.csrf,
+          json: { is_active: false },
+        });
+        assert.equal(onlyOne.response.status, 409);
+        const reactivate = await request(`/api/admin/staff/${admin.user.id}`, {
+          method: "PATCH",
+          cookie: second.cookie,
+          csrf: second.csrf,
+          json: { is_active: true },
+        });
+        assert.equal(reactivate.response.status, 200);
+        sql(`UPDATE users SET is_active = 0 WHERE id = ${second.user.id}`);
+        sql(`DELETE FROM user_sessions WHERE user_id = ${second.user.id}`);
+
+        const fresh = await login(adminCredentials);
+        // Revoke a Host's sessions: logged out, account still active. A Host cannot do this.
+        const hostTries = await request(`/api/admin/staff/${hostId}/sessions`, {
+          method: "DELETE",
+          cookie: host.cookie,
+          csrf: host.csrf,
+        });
+        assert.equal(hostTries.response.status, 403);
+        const revoked = await request(`/api/admin/staff/${hostId}/sessions`, {
+          method: "DELETE",
+          cookie: fresh.cookie,
+          csrf: fresh.csrf,
+        });
+        assert.equal(revoked.response.status, 200);
+        assert.equal((await request("/api/auth/me", { cookie: host.cookie })).response.status, 401);
+        assert.equal(sql(`SELECT is_active FROM users WHERE id = ${hostId}`), "1");
+        await login({ email: "lifecycle-host@matchpoint.test", password: "BracketHost2027!" });
+
+        // Revoke a pending invitation: its link stops working. A Host cannot do this.
+        const pending = await request("/api/auth/invitations", {
+          method: "POST",
+          cookie: fresh.cookie,
+          csrf: fresh.csrf,
+          json: { name: "Revoked Host", email: "revoked-host@matchpoint.test", role: "host" },
+        });
+        const hostAgain = await login({ email: "lifecycle-host@matchpoint.test", password: "BracketHost2027!" });
+        const hostRevokes = await request(`/api/admin/staff/invitations/${pending.payload.invitation_id}`, {
+          method: "DELETE",
+          cookie: hostAgain.cookie,
+          csrf: hostAgain.csrf,
+        });
+        assert.equal(hostRevokes.response.status, 403);
+        const revokeInvite = await request(`/api/admin/staff/invitations/${pending.payload.invitation_id}`, {
+          method: "DELETE",
+          cookie: fresh.cookie,
+          csrf: fresh.csrf,
+        });
+        assert.equal(revokeInvite.response.status, 200);
+        const pendingToken = new URL(pending.payload.accept_url).searchParams.get("token");
+        const acceptRevoked = await request("/api/auth/invitations/accept", {
+          method: "POST",
+          json: { token: pendingToken, password: "RevokedHost2027!" },
+        });
+        assert.equal(acceptRevoked.response.status, 410);
+        assert.equal(
+          (await request("/api/admin/staff", { cookie: fresh.cookie })).payload.invitations.some(
+            (entry) => entry.email === "revoked-host@matchpoint.test",
+          ),
+          false,
+        );
+        sql("DELETE FROM rate_limits");
+      },
+    );
+
+    await t.test("sessions: last-seen is written at most once per 5 minutes, revocation is immediate", async () => {
+      sql("DELETE FROM rate_limits");
+      const admin = await login(adminCredentials);
+      const sessionId = sql(`SELECT id FROM user_sessions WHERE user_id = ${admin.user.id} ORDER BY id DESC LIMIT 1`);
+      sql(`UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE id = ${sessionId}`);
+      const planted = sql(`SELECT last_seen_at FROM user_sessions WHERE id = ${sessionId}`);
+      for (let index = 0; index < 10; index++)
+        assert.equal((await request("/api/auth/me", { cookie: admin.cookie })).response.status, 200);
+      assert.equal(
+        sql(`SELECT last_seen_at FROM user_sessions WHERE id = ${sessionId}`),
+        planted,
+        "no write within 5 minutes",
+      );
+
+      sql(`UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP() - INTERVAL 6 MINUTE WHERE id = ${sessionId}`);
+      await request("/api/auth/me", { cookie: admin.cookie });
+      assert.equal(
+        sql(`SELECT last_seen_at > UTC_TIMESTAMP() - INTERVAL 1 MINUTE FROM user_sessions WHERE id = ${sessionId}`),
+        "1",
+      );
+
+      sql(`DELETE FROM user_sessions WHERE id = ${sessionId}`);
+      assert.equal((await request("/api/auth/me", { cookie: admin.cookie })).response.status, 401);
+    });
+
+    await t.test("participants: Hosts get the reduced list, exports neutralise formulas and are audited", async () => {
+      sql("DELETE FROM rate_limits");
+      sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
+        VALUES (1, '=HYPERLINK("http://x","y")', 'formula@matchpoint.test', '+31600000000', '1990-01-01', NOW(), '12345678', '@SUM(A1)', 'confirmed', 'v', NOW(), 'v', NOW())`);
+      const admin = await login(adminCredentials);
+      const host = await login({ email: "lifecycle-host@matchpoint.test", password: "BracketHost2027!" });
+
+      const hostList = await request("/api/admin/players", { cookie: host.cookie });
+      assert.equal(hostList.response.status, 200);
+      assert.ok(hostList.payload.players.length > 0);
+      for (const player of hostList.payload.players) {
+        assert.deepEqual(Object.keys(player).sort(), [
+          "checked_in_at",
+          "id",
+          "name",
+          "phone",
+          "player_number",
+          "registration_status",
+        ]);
+      }
+      const adminList = await request("/api/admin/players", { cookie: admin.cookie });
+      assert.ok("email" in adminList.payload.players[0]);
+
+      const hostExport = await fetch(`${apiUrl}/api/admin/players/export?format=csv`, {
+        headers: { Cookie: host.cookie },
+      });
+      assert.equal(hostExport.status, 403);
+
+      const csv = await (
+        await fetch(`${apiUrl}/api/admin/players/export?format=csv&tournament_id=1`, {
+          headers: { Cookie: admin.cookie },
+        })
+      ).text();
+      const row = csv.split("\n").find((line) => line.includes("formula@matchpoint.test"));
+      assert.ok(row);
+      const cells = row.split(";");
+      assert.equal(cells[1], `"'=HYPERLINK(""http://x"",""y"")"`);
+      assert.ok(cells.includes("'@SUM(A1)"));
+      assert.ok(cells.includes("'+31600000000"));
+      const rows = csv.trim().split("\n").length - 1;
+      const audit = JSON.parse(
+        sql("SELECT payload_json FROM audit_log WHERE action = 'players.exported' ORDER BY id DESC LIMIT 1"),
+      );
+      assert.deepEqual(audit, { format: "csv", filters: { tournament_id: 1 }, rows });
+
+      const xlsx = await fetch(`${apiUrl}/api/admin/players/export?format=xlsx&tournament_id=1`, {
+        headers: { Cookie: admin.cookie },
+      });
+      assert.equal(xlsx.status, 200);
+      await xlsx.arrayBuffer();
+      const xlsxAudit = JSON.parse(
+        sql("SELECT payload_json FROM audit_log WHERE action = 'players.exported' ORDER BY id DESC LIMIT 1"),
+      );
+      assert.equal(xlsxAudit.format, "xlsx");
+      assert.equal(xlsxAudit.rows, rows);
+      sql("DELETE FROM players WHERE email = 'formula@matchpoint.test'");
+    });
+
+    await t.test("sponsor logos: unsafe SVGs are refused, safe ones stored sanitised and served inert", async () => {
+      sql("DELETE FROM rate_limits");
+      const admin = await login(adminCredentials);
+      sql(
+        "INSERT INTO sponsors (tournament_id, tier_id, name) SELECT 1, MIN(id), 'Logo Sponsor' FROM sponsor_tiers WHERE tournament_id = 1",
+      );
+      const sponsorId = sql("SELECT id FROM sponsors WHERE name = 'Logo Sponsor'");
+      const upload = (svg) => {
+        const form = new FormData();
+        form.append("logo", new Blob([svg], { type: "image/svg+xml" }), "logo.svg");
+        return fetch(`${apiUrl}/api/admin/sponsors/${sponsorId}/logo`, {
+          method: "POST",
+          headers: { Cookie: admin.cookie, "X-CSRF-Token": admin.csrf },
+          body: form,
+        });
+      };
+      const ns = 'xmlns="http://www.w3.org/2000/svg"';
+      for (const svg of [
+        `<svg ${ns}><script>alert(1)</script></svg>`,
+        `<svg ${ns} xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>`,
+        `<svg ${ns}><a href="javascript&#58;alert(1)"><rect width="1" height="1"/></a></svg>`,
+        `<svg ${ns}><style>@import url(https://evil.example/x.css);</style></svg>`,
+      ]) {
+        const refused = await upload(svg);
+        assert.equal(refused.status, 422, svg);
+        assert.ok((await refused.json()).error);
+      }
+      assert.equal(sql(`SELECT COALESCE(logo_path, 'NULL') FROM sponsors WHERE id = ${sponsorId}`), "NULL");
+
+      const accepted = await upload(
+        `<svg ${ns} viewBox="0 0 10 10" data-name="x"><!-- c --><rect width="10" height="10" fill="#0a5"/></svg>`,
+      );
+      assert.equal(accepted.status, 200, await accepted.clone().text());
+      const logoPath = sql(`SELECT logo_path FROM sponsors WHERE id = ${sponsorId}`);
+      const served = await fetch(`${apiUrl}${logoPath}`);
+      assert.equal(served.status, 200);
+      assert.equal(served.headers.get("x-content-type-options"), "nosniff");
+      assert.match(served.headers.get("content-security-policy") ?? "", /sandbox/);
+      assert.match(served.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+      const stored = await served.text();
+      assert.match(stored, /<rect width="10" height="10" fill="#0a5"\/>/);
+      assert.doesNotMatch(stored, /data-name|<!--/);
+
+      // The CLI reports a planted unsafe file from before the allowlist existed.
+      execFileSync(
+        "docker",
+        [
+          "compose",
+          "-p",
+          project,
+          "-f",
+          composeFile,
+          "exec",
+          "-T",
+          "api-test",
+          "sh",
+          "-c",
+          "cat > public/uploads/sponsors/planted-unsafe.svg",
+        ],
+        {
+          cwd: new URL("../..", import.meta.url),
+          input: `<svg ${ns} xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>`,
+          stdio: ["pipe", "ignore", "ignore"],
+        },
+      );
+      const report = php("api-test", "php", "bin/revalidate-logos.php");
+      assert.equal(report.status, 1, report.output);
+      assert.match(report.output, /ONVEILIG\s+planted-unsafe\.svg/);
+      assert.doesNotMatch(report.output, new RegExp(`ONVEILIG\\s+${logoPath.split("/").pop()}`));
+      compose("exec", "-T", "api-test", "rm", "-f", "public/uploads/sponsors/planted-unsafe.svg", `public${logoPath}`);
+      sql(`DELETE FROM sponsors WHERE id = ${sponsorId}`);
     });
 
     await t.test("requires CSRF for logout and revokes the session", async () => {

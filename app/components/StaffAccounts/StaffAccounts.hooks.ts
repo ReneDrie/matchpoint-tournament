@@ -61,17 +61,64 @@ export function useStaffAccounts(user: StaffUser) {
     setBusy(false);
     await load();
   }
-  async function toggle(account: StaffAccount) {
+  async function mutate(path: string, method: "PATCH" | "DELETE", body: object | null, fallback: string) {
     setError("");
-    const response = await fetch(`${API_URL}/api/admin/staff/${account.id}`, {
-      method: "PATCH",
+    setNotice("");
+    const response = await fetch(`${API_URL}${path}`, {
+      method,
       credentials: "include",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": user.csrf_token },
-      body: JSON.stringify({ is_active: !Boolean(account.is_active) }),
+      body: body === null ? undefined : JSON.stringify(body),
     });
     const result = await response.json();
-    if (!response.ok) return setError(result.error ?? "Account wijzigen is niet gelukt.");
+    if (!response.ok) {
+      setError(result.error ?? fallback);
+      return false;
+    }
     await load();
+    return true;
   }
-  return { accounts, invitations, name, setName, email, setEmail, role, setRole, busy, error, notice, invite, toggle };
+  async function toggle(account: StaffAccount) {
+    const activate = !account.is_active;
+    if (!activate && !window.confirm(`${account.name} deactiveren? Alle sessies worden direct beëindigd.`)) return;
+    if (
+      await mutate(
+        `/api/admin/staff/${account.id}`,
+        "PATCH",
+        { is_active: activate },
+        "Account wijzigen is niet gelukt.",
+      )
+    ) {
+      setNotice(activate ? `${account.name} is weer actief.` : `${account.name} is gedeactiveerd.`);
+    }
+  }
+  async function revokeSessions(account: StaffAccount) {
+    if (!window.confirm(`${account.name} op alle apparaten uitloggen? Het account blijft actief.`)) return;
+    if (await mutate(`/api/admin/staff/${account.id}/sessions`, "DELETE", null, "Uitloggen is niet gelukt.")) {
+      setNotice(`${account.name} is op alle apparaten uitgelogd.`);
+    }
+  }
+  async function revokeInvitation(invitation: StaffInvitation) {
+    if (!window.confirm(`De uitnodiging voor ${invitation.email} intrekken? De link werkt daarna niet meer.`)) return;
+    if (await mutate(`/api/admin/staff/invitations/${invitation.id}`, "DELETE", null, "Intrekken is niet gelukt.")) {
+      setNotice(`De uitnodiging voor ${invitation.email} is ingetrokken.`);
+    }
+  }
+  return {
+    accounts,
+    invitations,
+    name,
+    setName,
+    email,
+    setEmail,
+    role,
+    setRole,
+    busy,
+    error,
+    notice,
+    invite,
+    toggle,
+    revokeSessions,
+    revokeInvitation,
+  };
 }

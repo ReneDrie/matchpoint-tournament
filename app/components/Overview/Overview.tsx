@@ -1,5 +1,5 @@
 import { PlayerTable } from "../Players/PlayerTable";
-import type { Navigate, Player, TournamentConfig } from "../shared/types";
+import type { ListedPlayer, Navigate, TournamentConfig } from "../shared/types";
 
 function Stat({
   value,
@@ -33,7 +33,7 @@ export function Overview({
   tournament,
 }: {
   setView: Navigate;
-  players: Player[];
+  players: ListedPlayer[];
   tournament: TournamentConfig | null;
 }) {
   const confirmed = players.filter((player) => player.registration_status === "confirmed").length;

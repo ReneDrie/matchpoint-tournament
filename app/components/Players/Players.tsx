@@ -1,6 +1,6 @@
 "use client";
 
-import type { Player, Sponsor, StaffUser } from "../shared/types";
+import type { ListedPlayer, Sponsor, StaffUser } from "../shared/types";
 import { ManualPlayerModal } from "./ManualPlayerModal";
 import { PlayerTable } from "./PlayerTable";
 import { usePlayers } from "./Players.hooks";
@@ -15,7 +15,7 @@ export function Players({
   reload,
 }: {
   user: StaffUser;
-  rows: Player[];
+  rows: ListedPlayer[];
   sponsors: Sponsor[];
   capacity: number;
   loading: boolean;
@@ -58,7 +58,11 @@ export function Players({
               <input
                 value={controller.search}
                 onChange={(event) => controller.setSearch(event.target.value)}
-                placeholder="Zoek op naam, e-mail of bondsnummer"
+                placeholder={
+                  user.role === "administrator"
+                    ? "Zoek op naam, e-mail of bondsnummer"
+                    : "Zoek op naam of telefoonnummer"
+                }
               />
             </div>
             <select value={controller.status} onChange={(event) => controller.setStatus(event.target.value)}>

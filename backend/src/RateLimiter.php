@@ -4,46 +4,63 @@ declare(strict_types=1);
 
 namespace Matchpoint;
 
-use DateTimeImmutable;
 use PDO;
 
+/**
+ * Fixed-window rate limiting in MySQL.
+ *
+ * Every attempt is counted with one atomic upsert, so parallel requests cannot slip past a
+ * limit between a read and a write. Once a key goes over its limit it stays blocked until the
+ * window length has passed since it was blocked; attempts made while blocked are still counted
+ * but do not extend the block.
+ */
 final class RateLimiter
 {
+    private const MESSAGE = 'Te veel pogingen. Probeer het later opnieuw.';
+
+    /** Counts an attempt and answers 429 when the limit is exceeded. */
     public static function check(PDO $db, string $scope, string $identifier, int $limit = 8, int $windowMinutes = 15): void
     {
-        $key = hash('sha256', $scope . '|' . strtolower($identifier));
-        $select = $db->prepare('SELECT attempts, window_started_at, blocked_until FROM rate_limits WHERE rate_key = ?');
-        $select->execute([$key]);
-        $row = $select->fetch();
-        $now = new DateTimeImmutable();
-
-        if ($row && $row['blocked_until'] && new DateTimeImmutable($row['blocked_until']) > $now) {
-            Http::json(['error' => 'Te veel pogingen. Probeer het later opnieuw.'], 429);
+        if (!self::allow($db, $scope, $identifier, $limit, $windowMinutes)) {
+            Http::json(['error' => self::MESSAGE], 429);
         }
+    }
 
-        $windowExpired = !$row || new DateTimeImmutable($row['window_started_at']) <= $now->modify("-{$windowMinutes} minutes");
-        if ($windowExpired) {
-            $statement = $db->prepare(
-                'INSERT INTO rate_limits (rate_key, attempts, window_started_at, blocked_until) VALUES (?, 1, NOW(), NULL)
-                 ON DUPLICATE KEY UPDATE attempts = 1, window_started_at = NOW(), blocked_until = NULL'
-            );
-            $statement->execute([$key]);
-            return;
-        }
+    /**
+     * Counts an attempt and returns whether it is within the limit, without answering. Used where
+     * the caller must keep its response identical (soft limits such as reset mails per address).
+     */
+    public static function allow(PDO $db, string $scope, string $identifier, int $limit = 8, int $windowMinutes = 15): bool
+    {
+        $key = self::key($scope, $identifier);
+        $window = max(1, $windowMinutes);
+        // Assignments in ON DUPLICATE KEY UPDATE run left to right and see earlier results:
+        // `attempts` is decided on the old window and block, `blocked_until` on the new count,
+        // and the window restarts exactly when the count was reset to 1.
+        $db->prepare(
+            "INSERT INTO rate_limits (rate_key, attempts, window_started_at, blocked_until)
+             VALUES (?, 1, NOW(), IF(1 > ?, NOW() + INTERVAL ? MINUTE, NULL))
+             ON DUPLICATE KEY UPDATE
+               attempts = IF(window_started_at <= NOW() - INTERVAL ? MINUTE
+                             AND (blocked_until IS NULL OR blocked_until <= NOW()), 1, attempts + 1),
+               blocked_until = IF(attempts = 1, NULL,
+                                  IF(attempts > ?, IF(blocked_until IS NULL OR blocked_until <= NOW(),
+                                                      NOW() + INTERVAL ? MINUTE, blocked_until), NULL)),
+               window_started_at = IF(attempts = 1, NOW(), window_started_at)"
+        )->execute([$key, $limit, $window, $window, $limit, $window]);
 
-        $attempts = (int)$row['attempts'] + 1;
-        $blockedUntil = $attempts > $limit ? $now->modify("+{$windowMinutes} minutes")->format('Y-m-d H:i:s') : null;
-        $db->prepare('UPDATE rate_limits SET attempts = ?, blocked_until = ? WHERE rate_key = ?')
-            ->execute([$attempts, $blockedUntil, $key]);
-
-        if ($blockedUntil) {
-            Http::json(['error' => 'Te veel pogingen. Probeer het later opnieuw.'], 429);
-        }
+        $statement = $db->prepare('SELECT attempts FROM rate_limits WHERE rate_key = ?');
+        $statement->execute([$key]);
+        return (int)$statement->fetchColumn() <= $limit;
     }
 
     public static function clear(PDO $db, string $scope, string $identifier): void
     {
-        $key = hash('sha256', $scope . '|' . strtolower($identifier));
-        $db->prepare('DELETE FROM rate_limits WHERE rate_key = ?')->execute([$key]);
+        $db->prepare('DELETE FROM rate_limits WHERE rate_key = ?')->execute([self::key($scope, $identifier)]);
+    }
+
+    private static function key(string $scope, string $identifier): string
+    {
+        return hash('sha256', $scope . '|' . strtolower(trim($identifier)));
     }
 }

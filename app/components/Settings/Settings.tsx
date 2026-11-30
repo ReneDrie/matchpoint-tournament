@@ -13,7 +13,7 @@ const tabs: { id: SettingsTab; label: string; description: string }[] = [
   { id: "planning", label: "Planning", description: "Wedstrijden en pauzes" },
   { id: "presentation", label: "Presentatie", description: "Live scherm" },
   { id: "courts", label: "Banen", description: "Beschikbare speelbanen" },
-  { id: "staff", label: "Accounts", description: "Hosts en uitnodigingen" },
+  { id: "staff", label: "Accounts", description: "Accounts en uitnodigingen" },
 ];
 
 export function Settings({

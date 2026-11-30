@@ -164,7 +164,7 @@ test("keeps staff password recovery single-use and enumeration-safe", async () =
   assert.match(router, /staff-password-reset-ip/);
   assert.match(router, /staff-password-reset-email/);
   assert.match(router, /Http::json\(\['sent' => true\], 202\)/);
-  assert.match(router, /SELECT spr\.id, spr\.user_id FROM staff_password_resets.*FOR UPDATE/s);
+  assert.match(router, /SELECT spr\.id, spr\.user_id, u\.name, u\.email FROM staff_password_resets.*FOR UPDATE/s);
   assert.match(router, /UPDATE staff_password_resets SET used_at = NOW\(\) WHERE id = \?/);
   assert.match(router, /DELETE FROM user_sessions WHERE user_id = \?/);
   assert.match(router, /auth\.password_reset_completed/);
@@ -327,6 +327,6 @@ test("keeps registration configuration and validation wired to the API", async (
   assert.match(router, /waitlist\.invited/);
   assert.match(router, /waitlist_invitation/);
   assert.match(router, /sponsor\.logo_uploaded/);
-  assert.match(router, /foreignObject/);
-  assert.match(router, /uitvoerbare inhoud/);
+  // SVG logos go through the allowlist sanitiser (covered in tests/backend-units.test.php).
+  assert.match(router, /SvgSanitizer::sanitize/);
 });
