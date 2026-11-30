@@ -35,7 +35,10 @@ cp backend/public/uploads/.htaccess "$work/uploads/.htaccess"
 
 network="${project}_default"
 run_mysql_image() { # runs a command in a MySQL client container on the drill network
-  docker run --rm --network "$network" -v "$PWD/backend:/app:ro" -v "$work:/work" -e DB_PORT=3306 "$@"
+  # As the current user: the scripts write with umask 077, so files made by root could not be
+  # read back (or cleaned up) by this script on Linux.
+  docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
+    -v "$PWD/backend:/app:ro" -v "$work:/work" -e DB_PORT=3306 "$@"
 }
 
 echo "2. Backup maken met bin/backup.sh"
