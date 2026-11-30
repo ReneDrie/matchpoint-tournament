@@ -1,0 +1,54 @@
+schema: spec-driven
+
+# Project context for OpenSpec artifacts and workflows.
+# Only constraints an agent cannot infer from the code live here.
+context: |
+  Matchpoint Tournament is a CRM for one-day amateur tennis knockout tournaments:
+  paid player registration, staff back office, a manual draw of up to 256 players,
+  two-court scheduling, sponsors and a public live presentation.
+
+  Hard constraints:
+  - Production hosting is TransIP shared hosting: Apache + PHP 8.2+/8.3 + MySQL 8.
+    No long-running processes, no Node runtime in production. The frontend MUST be
+    deployable as static assets under the `/tournament` base path, with the API at
+    `/tournament/api`. Periodic work runs via cron + PHP CLI scripts in `backend/bin/`.
+  - Scale is bounded: max 256 players and 255 matches per edition, one active edition.
+    Prefer simple, measurable solutions over generic infrastructure.
+  - Payments: Mollie hosted checkout (iDEAL first). Only the verified Mollie webhook
+    (or a server-side status fetch from Mollie) may confirm a payment.
+  - Email: Brevo transactional API; without a key, mail goes to the local queue.
+  - Privacy (GDPR): players are 18+ on the tournament date, accept versioned privacy
+    statement and terms; operational personal data is anonymised 90 days after the
+    event; public pages only show player numbers, names and results (never email,
+    phone, birth date or KNLTB number).
+  - Roles: Administrator (full access) and Host (event-day operations only).
+  - Event day runs on unreliable venue wifi; read-only displays must degrade gracefully.
+
+  Language: user-facing UI copy and status docs are Dutch. OpenSpec artifacts are
+  written in English (requirements use SHALL/MUST); keep Dutch UI terms and route
+  names verbatim, e.g. `/beheer/loting`, "Plan nu", "Hoofdsponsor".
+
+  Source documents this spec set was derived from (2026-11-27):
+  docs/IMPLEMENTATION_PLAN.md, docs/IMPLEMENTATION_STATUS.md, docs/OPTIMIZATION_BACKLOG.md.
+  From now on, OpenSpec specs are the source of truth for behaviour; the status doc
+  tracks progress only.
+
+rules:
+  proposal:
+    - State what is out of scope.
+    - Reference the OPTIMIZATION_BACKLOG priority (P0/P1/P2) when the change comes from it.
+  specs:
+    - Public endpoints MUST have a scenario proving no personal data leaks.
+    - Mutating staff endpoints MUST have a scenario for the role that is denied.
+  tasks:
+    - Every change ends with tasks to update tests and docs/IMPLEMENTATION_STATUS.md.
+    - Schema changes ship as a new numbered SQL migration and update backend/database/schema.sql.
+    - Never hardcode a migration number in a change; take the next free number when the change is built.
+
+operations:
+  apply:
+    guidance:
+      - Run `npm run check`, `npm test` and `npm run test:integration` before marking a change done.
+  archive:
+    guidance:
+      - Update docs/IMPLEMENTATION_STATUS.md with the archived change and the next step.

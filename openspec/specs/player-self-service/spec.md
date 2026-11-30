@@ -1,0 +1,44 @@
+# player-self-service Specification
+
+## Purpose
+
+Lets registered players view and correct their own registration through single-use, 30-minute email links instead of passwords.
+
+## Requirements
+
+### Requirement: Secure manage links
+
+Player manage links SHALL be single-use, valid for 30 minutes, stored only as a SHA-256 hash, and issuing a new link SHALL invalidate earlier unused links for that player.
+
+#### Scenario: Second link issued
+
+- **WHEN** a new link is issued for a player, for example on payment confirmation, while an older one is unused
+- **THEN** the older link no longer works
+
+### Requirement: View own registration
+
+With a valid link the system SHALL return the player's own name, email, phone, date of birth, KNLTB number, strengths, walk-on song and registration status.
+
+#### Scenario: Expired link
+
+- **WHEN** a link older than 30 minutes is used
+- **THEN** the response is 410
+
+#### Scenario: Malformed token
+
+- **WHEN** a token that is not 64 characters long is used
+- **THEN** the response is 422
+
+### Requirement: Update own registration
+
+With a valid link the player SHALL be able to update name, phone, date of birth, KNLTB number or strengths, and walk-on song once. A KNLTB number or both strengths SHALL be required. The age rule SHALL be re-checked and the link SHALL be consumed. Email, consent and status SHALL NOT be editable.
+
+#### Scenario: Update consumes link
+
+- **WHEN** a player saves changes
+- **THEN** the changes are stored and the same link cannot save again
+
+#### Scenario: Under-age date of birth
+
+- **WHEN** the new date of birth makes the player younger than 18 on the tournament date
+- **THEN** the response is 422

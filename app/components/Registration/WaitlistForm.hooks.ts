@@ -9,7 +9,7 @@ export function useWaitlistForm() {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [position, setPosition] = useState<number | null>(null);
+  const [joined, setJoined] = useState(false);
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -25,8 +25,8 @@ export function useWaitlistForm() {
       setBusy(false);
       return;
     }
-    setPosition(Number(result.position));
+    setJoined(true);
     setBusy(false);
   }
-  return { name, setName, email, setEmail, busy, error, position, submit };
+  return { name, setName, email, setEmail, busy, error, joined, submit };
 }

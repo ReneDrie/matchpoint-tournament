@@ -5,3 +5,4 @@ node_modules
 backend/public/uploads
 package-lock.json
 *.sql
+.claude

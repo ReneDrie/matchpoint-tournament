@@ -1,0 +1,43 @@
+# sponsors Specification
+
+## Purpose
+
+Manages sponsors, their packages and included player seats, and their visibility on public pages and the presentation.
+
+## Requirements
+
+### Requirement: Sponsor packages
+
+An Administrator SHALL manage packages per edition (unique name, one-off cost in cents, included players 0–256) and SHALL NOT be able to delete a package in use.
+
+#### Scenario: Delete used package
+
+- **WHEN** an Administrator deletes a package assigned to a sponsor
+- **THEN** the response is 409
+
+### Requirement: Sponsor records
+
+An Administrator SHALL manage sponsors with name, package, contact email and phone, website, active flag, public visibility and an optional per-sponsor player-limit override.
+
+#### Scenario: Override package allowance
+
+- **WHEN** a sponsor has override 6 on a 4-player package
+- **THEN** 6 seats are available for that sponsor's players
+
+### Requirement: Reserved sponsor seats
+
+Unused player seats of active sponsors SHALL be held back from public capacity until the sponsor is deactivated or its allowance is lowered.
+
+#### Scenario: Sponsor deactivated
+
+- **WHEN** a sponsor with 3 unused seats is deactivated
+- **THEN** public availability increases by 3
+
+### Requirement: SVG logo upload
+
+An Administrator SHALL be able to upload, replace and show a sponsor logo as SVG of at most 2 MB; files containing scripts, event handlers, external references or DTDs SHALL be rejected with 422.
+
+#### Scenario: Logo with script tag
+
+- **WHEN** an SVG containing `<script>` is uploaded
+- **THEN** the response is 422

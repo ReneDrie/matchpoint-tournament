@@ -48,7 +48,7 @@ export function StaffAccounts({ user }: { user: StaffUser }) {
         <div className="settings-section-title">
           <span>＋</span>
           <div>
-            <h3>Host uitnodigen</h3>
+            <h3>Account uitnodigen</h3>
             <p>De persoonlijke activatielink is 24 uur geldig.</p>
           </div>
         </div>
@@ -61,6 +61,16 @@ export function StaffAccounts({ user }: { user: StaffUser }) {
             E-mailadres
             <input required type="email" value={staff.email} onChange={(event) => staff.setEmail(event.target.value)} />
           </label>
+          <label>
+            Rol
+            <select
+              value={staff.role}
+              onChange={(event) => staff.setRole(event.target.value === "administrator" ? "administrator" : "host")}
+            >
+              <option value="host">Host</option>
+              <option value="administrator">Administrator</option>
+            </select>
+          </label>
           <button className="primary" disabled={staff.busy}>
             {staff.busy ? "Uitnodigen…" : "Uitnodiging versturen"}
           </button>
@@ -70,7 +80,8 @@ export function StaffAccounts({ user }: { user: StaffUser }) {
             <strong>Openstaande uitnodigingen</strong>
             {staff.invitations.map((invitation) => (
               <span key={invitation.id}>
-                {invitation.name} · {invitation.email} · geldig tot{" "}
+                {invitation.name} · {invitation.email} ·{" "}
+                {invitation.role === "administrator" ? "Administrator" : "Host"} · geldig tot{" "}
                 {new Date(invitation.expires_at.replace(" ", "T")).toLocaleString("nl-NL")}
               </span>
             ))}

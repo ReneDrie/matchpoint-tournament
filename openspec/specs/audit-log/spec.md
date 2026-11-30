@@ -1,0 +1,30 @@
+# audit-log Specification
+
+## Purpose
+
+Records sensitive staff and system actions so Administrators can trace who changed what and when.
+
+## Requirements
+
+### Requirement: Record sensitive mutations
+
+The system SHALL record an audit entry with action, entity, acting user, tournament, payload and IP for authentication events and mutations of staff, settings, courts, players, sponsors, draw, matches, schedule, slides, waitlist and broadcasts.
+
+#### Scenario: Winner recorded
+
+- **WHEN** a Host records a match winner
+- **THEN** an audit entry identifies the Host, the match and the winner
+
+### Requirement: Audit log viewer
+
+Administrators SHALL be able to browse the audit log at `/beheer/auditlog` with server-side pagination (10–100 per page) and filters on action, entity type and date range; Hosts SHALL receive 403.
+
+#### Scenario: Invalid date range
+
+- **WHEN** `date_from` is after `date_to`
+- **THEN** the response is 422
+
+#### Scenario: Host opens audit log
+
+- **WHEN** a Host requests the audit log
+- **THEN** the response is 403

@@ -29,7 +29,7 @@ The application uses normal, directly addressable routes:
 - `/presentatie` — openbare fullscreen livepresentatie
 - `/toernooi` — publiek programma, gepubliceerd knock-outschema, uitslagen en sponsors
 - `/beheer/instellingen` — Administrator settings and court management
-- `/beheer/uitnodiging` — veilige activatie van een Host-account
+- `/beheer/uitnodiging` — veilige activatie van een Administrator- of Host-account
 - `/beheer/wachtwoord-herstellen` — veilige wachtwoordherstel-flow voor staff
 
 For the TransIP build, set `NEXT_PUBLIC_BASE_PATH=/tournament`; the same routes are then published below `/tournament`.
@@ -51,7 +51,9 @@ npm run test:integration # geïsoleerde API/MySQL-tests voor betaling en autoris
 npm run test:all    # reguliere en integratietests
 ```
 
-De integratietests gebruiken `docker-compose.integration.yml`, bouwen een geïsoleerde testdatabase op en ruimen die na afloop weer op. De fake betaalprovider is technisch afgeschermd en kan uitsluitend met `APP_ENV=testing` worden geactiveerd.
+De integratietests gebruiken `docker-compose.integration.yml`, bouwen een geïsoleerde testdatabase op en ruimen die na afloop weer op. De fake betaalprovider is technisch afgeschermd en kan uitsluitend met `APP_ENV=testing` worden geactiveerd. Hetzelfde geldt voor `MAIL_OUTBOX_PATH`, waarmee de tests uitgaande mails (inclusief links) kunnen uitlezen.
+
+Het berichtenlogboek (`email_messages`) bevat nooit tokens of links: `Matchpoint\Mail` weigert metadata-sleutels die op `_url` of `token` eindigen. Nieuwe berichttypen voeg je toe aan `Mail::MESSAGE_TYPES`; `tests/message-types.test.php` controleert dat.
 
 ## PHP/MySQL API
 
@@ -70,9 +72,9 @@ The implemented foundation endpoints are:
 - `GET /api/public/live`
 - `GET /api/public/tournament-page`
 - `POST /api/registrations`
-- `POST /api/waitlist`
+- `POST /api/waitlist` (antwoordt altijd `202 {joined:true}`, ook als het adres al op de lijst staat; de positie is alleen zichtbaar voor Administrators)
 - `GET /api/waitlist/invitation?token={token}`
-- `POST /api/players/access-link`
+- `POST /api/players/access-link` (antwoordt altijd `202 {sent:true}`, ongeacht of het adres bekend is; alleen voor de actuele editie)
 - `GET/PATCH /api/players/me` (eenmalige spelerlink van 30 minuten)
 - `POST /api/payments/mollie-webhook`
 - `GET /api/payments/status?token={token}`
@@ -82,7 +84,7 @@ The implemented foundation endpoints are:
 - `POST /api/auth/password-reset/request`
 - `GET /api/auth/password-reset?token={token}`
 - `POST /api/auth/password-reset/complete`
-- `POST /api/auth/invitations` (Administrator)
+- `POST /api/auth/invitations` (Administrator; rol `administrator` of `host`)
 - `POST /api/auth/invitations/accept`
 - `GET /api/admin/staff` en `PATCH /api/admin/staff/{id}` (Administrator)
 - `GET /api/admin/emails` en `POST /api/admin/emails/broadcast` (Administrator)
