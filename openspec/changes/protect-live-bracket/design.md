@@ -23,6 +23,16 @@
 - **Impact preview.** A `GET /matches/{id}/correction-impact?winner=` endpoint walks `next_match_id` the same way `clearDownstreamResult` does, but read-only. The preview and the clear share one walker function.
 - **Host refresh.** The host view polls with the same visibility-aware poller introduced in `fix-event-day-displays`.
 
+## Decisions taken during implementation (30 November 2026)
+
+- **Body field names.** The winner route keeps `winner_id` and adds a required `expected_winner_id` (null when the client saw no winner) and `result_type` (`played` or `walkover`). A missing `expected_winner_id` is 422, so an old client cannot skip the check. The same tap twice is a no-op even when the second tap still expects "no winner".
+- **`matches.result_type`** (`played`, `bye`, `walkover`) is the one new match column; the migration backfills it. Reset counts results as decided matches that are not byes.
+- **Impact endpoint without `?winner=`.** What a correction or clear removes does not depend on which player is picked, so `GET /matches/{id}/correction-impact` takes no parameter.
+- **Interim poller.** `fix-event-day-displays` has not landed, so the matches view uses a small visibility-aware `usePolling` hook in `app/components/shared/usePolling.ts`. `fix-event-day-displays` should fold it into `usePolledResource` (backoff, cache) and switch this view over.
+- **Withdrawals.** A move away from `confirmed` in a draft draw frees the position (not only cancelled/refunded), because the draft save refuses any non-confirmed player. After publish only cancelled and refunded players are flagged. The walkover flag is computed in the matches payload, not stored. A reset also frees positions of players who withdrew while the draw was published; without that the next draft save is refused.
+- **Results open** while the draw is published and the edition is not `completed` or `archived`, as the spec says. The matches payload carries `results_open` so the UI can say why taps are disabled.
+- **Publish** locks the draw row and refuses when matches still exist, so two simultaneous publishes cannot both build a bracket.
+
 ## Risks / Trade-offs
 
 - [The 409 adds a step for a legitimate correction] → The 409 response shows the current state, and staff re-tap with the correct context. That is acceptable friction for a destructive action.

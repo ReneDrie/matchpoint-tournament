@@ -4,7 +4,7 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Statische build en TransIP-indeling (OpenSpec-change `transip-static-deployment`, lokaal geverifieerd; nog niet op TransIP zelf)
+**Laatste afgeronde feature:** Live schema beschermd (OpenSpec-change `protect-live-bracket`)
 
 ## Statuslegenda
 
@@ -14,9 +14,9 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 ## Huidige volgende stap
 
-### Staging op TransIP, daarna `protect-live-bracket`
+### `harden-registration-checkout`, en staging op TransIP zodra de gegevens er zijn
 
-De release is lokaal in de TransIP-indeling geverifieerd (`docker-compose.transip.yml`). De eerstvolgende stap is `docs/DEPLOYMENT_TRANSIP.md` volgen op het echte account; daarvoor zijn de TransIP-gegevens nodig. Los daarvan is `protect-live-bracket` de volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md`.
+Het gepubliceerde schema is nu beschermd. De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `harden-registration-checkout` (backlog P0 #1). Daarnaast staat staging op TransIP klaar (`docs/DEPLOYMENT_TRANSIP.md`) en wacht alleen op de accountgegevens.
 
 ## 0. Technische basis en beheerinterface
 
@@ -108,15 +108,22 @@ Relevante migraties: `010_staff_password_resets.sql` voegt reset-tokens en het e
 - ✅ Administrator en Host zien alle wedstrijden per ronde.
 - ✅ Eén-tap winnaarselectie met bevestigingsmodal.
 - ✅ Winnaars worden automatisch in de juiste positie van de volgende ronde gezet.
-- ✅ Uitslagen corrigeren wist veilig alle afhankelijke vervolgresultaten.
+- ✅ Uitslagen corrigeren wist veilig alle afhankelijke vervolgresultaten; de bevestiging toont vooraf welke wedstrijden dat zijn.
+- ✅ Een gepubliceerde loting staat vast: opnieuw publiceren, posities wijzigen en de deelnemerslimiet aanpassen worden geweigerd. Alleen “Loting resetten” (naam van het toernooi overtypen) verwijdert wedstrijden en uitslagen.
+- ✅ Conceptloting wordt met een versie opgeslagen: een tweede beheerder overschrijft niets en ziet de actuele indeling; een mislukte opslag zet de editor terug.
+- ✅ Winnaarinvoer controleert de stand die de gebruiker zag: een verouderd scherm krijgt een melding in plaats van een stille correctie. Het wedstrijdoverzicht ververst elke 10 seconden.
+- ✅ Uitslag wissen en walkover vastleggen (ook zichtbaar op `/toernooi`); afmelden na publicatie markeert de eerstvolgende wedstrijd, afmelden in concept maakt de positie vrij.
+- ✅ Uitslagen alleen bij een gepubliceerde loting en een niet-afgerond toernooi; inschrijfdeadline kan niet na de start liggen.
 - ✅ “Plan nu” verdeelt iedere ronde in twee helften over twee gekozen banen.
 - ✅ Standaardduur per ronde wordt toegepast en is per wedstrijd aanpasbaar.
 - ✅ Automatische gezamenlijke pauze volgens de ingestelde 30/5-minutencadans.
 - ✅ Vrije onderdelen zoals prijsuitreiking en baanonderhoud toevoegen en wijzigen.
 - ✅ Wedstrijden en baangebonden onderdelen kunnen onderling worden versleept.
 - ✅ Conflicten voor banen en bekende spelers worden direct zichtbaar gemaakt.
+
+Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `matches.result_type` toe.
+
 - 🟡 Configureerbare wedstrijdduur, kwartfinaleduur en pauzecadans bestaan.
-- 🟡 Wedstrijden en Planning hebben nog een placeholderinterface.
 
 ### Nog nodig
 
@@ -170,7 +177,7 @@ Relevante migraties: `010_staff_password_resets.sql` voegt reset-tokens en het e
 ### Nog nodig
 
 - ✅ Geautomatiseerde integratietests voor registratiecapaciteit, betaling, webhook-idempotentie, rollen, CSRF en sessie-intrekking.
-- ⬜ Geautomatiseerde integratietests voor bracketprogressie.
+- ✅ Geautomatiseerde integratietests voor bracketprogressie: publicatie, byes, doorstroming, correctie met impact, verouderde tik, wissen, walkover, afmelden, reset en vergrendeling.
 - ⬜ Back-up- en herstelprocedure.
 - ⬜ Privacyretentie en anonimisatietaak activeren.
 - ⬜ Securityreview.

@@ -7,24 +7,27 @@ import { roundLabel, useMatches } from "./Matches.hooks";
 function PlayerChoice({
   match,
   side,
+  open,
   choose,
 }: {
   match: TournamentMatch;
   side: "one" | "two";
+  open: boolean;
   choose: (match: TournamentMatch, winnerId: number | null) => void;
 }) {
   const id = side === "one" ? match.player_one_id : match.player_two_id;
   const name = side === "one" ? match.player_one_name : match.player_two_name;
   const number = side === "one" ? match.player_one_number : match.player_two_number;
   const isBye = side === "one" ? match.player_one_is_bye : match.player_two_is_bye;
+  const withdrawn = side === "one" ? match.player_one_withdrawn : match.player_two_withdrawn;
   const winner = id !== null && match.winner_id === id;
   const ready = Boolean(
-    id && match.player_one_id && match.player_two_id && !match.player_one_is_bye && !match.player_two_is_bye,
+    open && id && match.player_one_id && match.player_two_id && !match.player_one_is_bye && !match.player_two_is_bye,
   );
   return (
     <button
       type="button"
-      className={`match-player-choice ${winner ? "winner" : ""} ${!id ? "waiting" : ""}`}
+      className={`match-player-choice ${winner ? "winner" : ""} ${!id ? "waiting" : ""} ${withdrawn ? "withdrawn" : ""}`}
       onClick={() => ready && choose(match, id)}
       disabled={!ready}
     >
@@ -32,7 +35,17 @@ function PlayerChoice({
       <div>
         <strong>{isBye ? "Bye" : (name ?? "Winnaar vorige wedstrijd")}</strong>
         <small>
-          {winner ? "Winnaar" : ready ? "Tik om als winnaar te kiezen" : id ? "Automatisch door" : "Nog niet bekend"}
+          {withdrawn
+            ? "Afgemeld"
+            : winner
+              ? match.result_type === "walkover"
+                ? "Door via walkover"
+                : "Winnaar"
+              : ready
+                ? "Tik om als winnaar te kiezen"
+                : id
+                  ? "Automatisch door"
+                  : "Nog niet bekend"}
         </small>
       </div>
       {winner && <b>✓</b>}
@@ -73,7 +86,10 @@ export function Matches({ tournamentId, user }: { tournamentId: number; user: St
           <div>
             <p>LIVE WEDSTRIJDBEHEER</p>
             <h2>{roundLabel(controller.round, controller.data.round_count)}</h2>
-            <span>Tik op een speler en bevestig de winnaar. Die wordt direct in de volgende ronde geplaatst.</span>
+            <span>
+              Tik op een speler en bevestig de winnaar. Die wordt direct in de volgende ronde geplaatst. Dit overzicht
+              ververst elke 10 seconden.
+            </span>
           </div>
           <div className="match-progress">
             <strong>
@@ -84,6 +100,11 @@ export function Matches({ tournamentId, user }: { tournamentId: number; user: St
           </div>
         </section>
         {controller.error && <p className="inline-error">{controller.error}</p>}
+        {!controller.data.results_open && (
+          <p className="results-closed">
+            Uitslagen zijn gesloten: het toernooi is afgerond of de loting is niet gepubliceerd.
+          </p>
+        )}
         <nav className="panel match-round-tabs" aria-label="Rondes">
           {Array.from({ length: controller.data.round_count }, (_, index) => {
             const value = index + 1;
@@ -104,56 +125,79 @@ export function Matches({ tournamentId, user }: { tournamentId: number; user: St
           })}
         </nav>
         <section className="match-score-grid">
-          {controller.visible.map((match) => (
-            <article
-              className={`panel match-score-card ${match.status === "complete" ? "complete" : ""}`}
-              key={match.id}
-            >
-              <header>
-                <div>
-                  <b>W{match.bracket_position}</b>
-                  <span>{roundLabel(match.round_number, controller.data.round_count)}</span>
-                </div>
-                <small>
-                  {match.court_name ?? "Nog niet gepland"} · {match.duration_minutes} min
-                </small>
-              </header>
-              <PlayerChoice match={match} side="one" choose={controller.choose} />
-              <div className="match-vs">VS</div>
-              <PlayerChoice match={match} side="two" choose={controller.choose} />
-              <footer>
-                {match.status === "complete" ? (
-                  <>
-                    <span>Afgerond</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        controller.choose(
-                          match,
-                          match.winner_id === match.player_one_id ? match.player_two_id : match.player_one_id,
-                        )
-                      }
-                    >
-                      Uitslag corrigeren
-                    </button>
-                  </>
-                ) : (
-                  <span>
-                    {match.player_one_id && match.player_two_id ? "Klaar voor uitslag" : "Wacht op vorige ronde"}
-                  </span>
-                )}
-              </footer>
-            </article>
-          ))}
+          {controller.visible.map((match) => {
+            const open = controller.data.results_open;
+            const decidedByBye = match.result_type === "bye" || match.player_one_is_bye || match.player_two_is_bye;
+            const bothKnown = Boolean(match.player_one_id && match.player_two_id);
+            return (
+              <article
+                className={`panel match-score-card ${match.status === "complete" ? "complete" : ""} ${match.needs_walkover ? "needs-walkover" : ""}`}
+                key={match.id}
+              >
+                <header>
+                  <div>
+                    <b>W{match.bracket_position}</b>
+                    <span>{roundLabel(match.round_number, controller.data.round_count)}</span>
+                    {match.needs_walkover && <span className="match-flag">Walkover nodig</span>}
+                  </div>
+                  <small>
+                    {match.court_name ?? "Nog niet gepland"} · {match.duration_minutes} min
+                  </small>
+                </header>
+                <PlayerChoice match={match} side="one" open={open} choose={controller.choose} />
+                <div className="match-vs">VS</div>
+                <PlayerChoice match={match} side="two" open={open} choose={controller.choose} />
+                <footer>
+                  {match.status === "complete" ? (
+                    <>
+                      <span>
+                        {decidedByBye ? "Door via bye" : match.result_type === "walkover" ? "Walkover" : "Afgerond"}
+                      </span>
+                      {open && !decidedByBye && (
+                        <span className="match-actions">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              controller.choose(
+                                match,
+                                match.winner_id === match.player_one_id ? match.player_two_id : match.player_one_id,
+                              )
+                            }
+                          >
+                            Uitslag corrigeren
+                          </button>
+                          <button type="button" onClick={() => controller.clear(match)}>
+                            Uitslag wissen
+                          </button>
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span>{bothKnown ? "Klaar voor uitslag" : "Wacht op vorige ronde"}</span>
+                      {open && bothKnown && !decidedByBye && (
+                        <button type="button" onClick={() => controller.walkover(match)}>
+                          Walkover…
+                        </button>
+                      )}
+                    </>
+                  )}
+                </footer>
+              </article>
+            );
+          })}
         </section>
       </section>
       {controller.selected && (
         <MatchWinnerModal
-          match={controller.selected.match}
-          winnerId={controller.selected.winnerId}
+          pending={controller.selected}
+          impact={controller.impact}
+          impactLoading={controller.impactLoading}
+          roundCount={controller.data.round_count}
           busy={controller.busy}
           close={controller.closeConfirm}
-          confirm={controller.confirmWinner}
+          confirm={controller.submit}
+          setWalkoverWinner={controller.setWalkoverWinner}
         />
       )}
     </>

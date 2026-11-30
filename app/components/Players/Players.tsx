@@ -126,7 +126,7 @@ export function Players({
           user={user}
           sponsors={sponsors}
           close={() => controller.setManualOpen(false)}
-          saved={reload}
+          saved={controller.playerSaved}
         />
       )}
       {controller.editingPlayer && (
@@ -135,7 +135,7 @@ export function Players({
           sponsors={sponsors}
           player={controller.editingPlayer}
           close={() => controller.setEditingPlayer(null)}
-          saved={reload}
+          saved={controller.playerSaved}
         />
       )}
     </>

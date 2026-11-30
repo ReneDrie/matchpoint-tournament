@@ -21,7 +21,9 @@ function Player({ match, side }: { match: PublicMatch; side: "one" | "two" }) {
     <div className={`public-bracket-player ${match.winner_side === side ? "winner" : ""}`}>
       <span>{number ?? "–"}</span>
       <strong>{name ?? "Nog niet bekend"}</strong>
-      {match.winner_side === side && <b>✓</b>}
+      {match.winner_side === side && (
+        <b>✓{match.result_type === "walkover" && <span className="public-walkover">w.o.</span>}</b>
+      )}
     </div>
   );
 }
@@ -222,7 +224,10 @@ export function PublicTournament() {
                     <i>tegen</i>
                     <strong>{match.player_two_name}</strong>
                   </div>
-                  <b>Winnaar: {match.winner_name}</b>
+                  <b>
+                    Winnaar: {match.winner_name}
+                    {match.result_type === "walkover" && " (walkover)"}
+                  </b>
                 </article>
               ))
             )}
