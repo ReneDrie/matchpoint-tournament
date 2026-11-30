@@ -220,6 +220,7 @@ CREATE TABLE draws (
   bracket_size SMALLINT UNSIGNED NOT NULL,
   published_at DATETIME NULL,
   published_by BIGINT UNSIGNED NULL,
+  version INT UNSIGNED NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT draws_tournament_fk FOREIGN KEY (tournament_id) REFERENCES tournaments(id) ON DELETE CASCADE,
@@ -251,6 +252,7 @@ CREATE TABLE matches (
   player_one_is_bye BOOLEAN NOT NULL DEFAULT FALSE,
   player_two_is_bye BOOLEAN NOT NULL DEFAULT FALSE,
   winner_id BIGINT UNSIGNED NULL,
+  result_type ENUM('played','bye','walkover') NULL,
   next_match_id BIGINT UNSIGNED NULL,
   next_match_slot ENUM('player_one','player_two') NULL,
   court_id BIGINT UNSIGNED NULL,
@@ -388,4 +390,5 @@ INSERT INTO schema_migrations (version) VALUES
   ('008_presentation_slide_types'),
   ('009_sponsor_packages'),
   ('010_staff_password_resets'),
-  ('011_email_log_hardening');
+  ('011_email_log_hardening'),
+  ('012_bracket_protection');

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 const project = "matchpoint-integration";
@@ -119,6 +119,78 @@ function linkToken(mail, parameter = "token") {
   const href = mail.html.match(/href="([^"]+)"/)?.[1]?.replaceAll("&amp;", "&");
   assert.ok(href, "Mail bevat geen link.");
   return new URL(href).searchParams.get(parameter);
+}
+
+// ---------- bracket helpers (edition 2, isolated from the registration tests on edition 1) ----------
+const BRACKET = 2;
+
+function setUpBracketEdition() {
+  sql(`INSERT INTO tournaments (id, name, slug, status, starts_at, registration_deadline_at, venue_name, venue_address, capacity)
+    VALUES (${BRACKET}, 'Bracket Test Open', 'bracket-test-open', 'live', '2027-09-01 10:00:00', '2027-08-25 10:00:00', 'TVA Arkel', 'Hoefpad 5', 32)`);
+  sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
+    WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 20)
+    SELECT ${BRACKET}, CONCAT('Bracket ', LPAD(n, 2, '0')), CONCAT('bracket', n, '@matchpoint.test'), '+31600000000', '1990-01-01', NOW(), '12345678', 'x', 'confirmed', 'v', NOW(), 'v', NOW() FROM seq`);
+  return sql(`SELECT id FROM players WHERE tournament_id = ${BRACKET} ORDER BY name`).split("\n").map(Number);
+}
+
+// 20 players in 32 positions: matches 1-4 are player vs player, matches 5-16 player vs bye.
+function bracketSlots(playerIds) {
+  const slots = [];
+  for (let position = 1; position <= 32; position++) {
+    let playerId = null;
+    if (position <= 8) playerId = playerIds[position - 1];
+    else if (position % 2 === 1) playerId = playerIds[8 + (position - 9) / 2];
+    slots.push({ position, player_id: playerId, is_bye: playerId === null });
+  }
+  return slots;
+}
+
+function matchAt(payload, round, position) {
+  const match = payload.matches.find((entry) => entry.round_number === round && entry.bracket_position === position);
+  assert.ok(match, `R${round} W${position} ontbreekt`);
+  return match;
+}
+
+async function createHost(admin, email) {
+  const invitation = await request("/api/auth/invitations", {
+    method: "POST",
+    cookie: admin.cookie,
+    csrf: admin.csrf,
+    json: { name: "Bracket Host", email, role: "host" },
+  });
+  assert.equal(invitation.response.status, 201, JSON.stringify(invitation.payload));
+  const token = new URL(invitation.payload.accept_url).searchParams.get("token");
+  const accepted = await request("/api/auth/invitations/accept", {
+    method: "POST",
+    json: { token, password: "BracketHost2027!" },
+  });
+  assert.equal(accepted.response.status, 201);
+  return login({ email, password: "BracketHost2027!" });
+}
+
+async function tournamentSettings(admin, overrides) {
+  const { payload } = await request(`/api/admin/tournaments/${BRACKET}`, { cookie: admin.cookie });
+  const t = payload.tournament;
+  return {
+    name: t.name,
+    status: t.status,
+    timezone: t.timezone,
+    starts_at: t.starts_at,
+    registration_deadline_at: t.registration_deadline_at,
+    venue_name: t.venue_name,
+    venue_address: t.venue_address,
+    capacity: t.capacity,
+    registration_price_cents: t.registration_price_cents,
+    default_match_minutes: t.default_match_minutes,
+    final_round_match_minutes: t.final_round_match_minutes,
+    break_every_minutes: t.break_every_minutes,
+    break_duration_minutes: t.break_duration_minutes,
+    default_slide_seconds: t.default_slide_seconds,
+    upcoming_match_count: t.upcoming_match_count,
+    daily_summary_email: t.daily_summary_email ?? "",
+    daily_summary_time: t.daily_summary_time,
+    ...overrides,
+  };
 }
 
 async function waitForApi() {
@@ -540,9 +612,425 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       const refused = php(...migrated, "bin/migrate.php");
       assert.equal(refused.status, 1);
       assert.match(refused.output, /--baseline=NNN/);
-      const baselined = php(...migrated, "bin/migrate.php", "--baseline=011");
+      const latest = readdirSync(new URL("../../backend/database/migrations/", import.meta.url))
+        .filter((file) => /^\d{3}_.*\.sql$/.test(file))
+        .sort()
+        .at(-1)
+        .slice(0, 3);
+      const baselined = php(...migrated, "bin/migrate.php", `--baseline=${latest}`);
       assert.equal(baselined.status, 0, baselined.output);
       assert.equal(php("api-test", "php", "bin/schema-diff.php", "matchpoint_test", "matchpoint_migrated").status, 0);
+    });
+
+    await t.test("bracket: publishes, advances byes and winners", async () => {
+      sql("DELETE FROM rate_limits");
+      const players = setUpBracketEdition();
+      const admin = await login(adminCredentials);
+      const draw = await request(`/api/admin/tournaments/${BRACKET}/draw`, { cookie: admin.cookie });
+      assert.equal(draw.payload.draw.version, 0);
+      const saved = await request(`/api/admin/tournaments/${BRACKET}/draw`, {
+        method: "PUT",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { version: 0, slots: bracketSlots(players) },
+      });
+      assert.equal(saved.response.status, 200, JSON.stringify(saved.payload));
+      assert.equal(saved.payload.draw.version, 1);
+
+      const published = await request(`/api/admin/tournaments/${BRACKET}/draw/publish`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+      });
+      assert.equal(published.response.status, 200, JSON.stringify(published.payload));
+      assert.equal(published.payload.matches_created, 31);
+
+      const { payload } = await request(`/api/admin/matches?tournament_id=${BRACKET}`, { cookie: admin.cookie });
+      assert.equal(payload.matches.length, 31);
+      assert.equal(payload.round_count, 5);
+      assert.equal(payload.results_open, true);
+      for (const match of payload.matches.filter((entry) => entry.round_number < 5)) {
+        const next = payload.matches.find((entry) => entry.id === match.next_match_id);
+        assert.equal(next.round_number, match.round_number + 1);
+        assert.equal(next.bracket_position, Math.ceil(match.bracket_position / 2));
+        assert.equal(match.next_match_slot, match.bracket_position % 2 === 1 ? "player_one" : "player_two");
+      }
+      assert.equal(matchAt(payload, 5, 1).next_match_id, null);
+
+      // Matches 5-16 are decided by a bye; their players are already in round 2.
+      const byeMatch = matchAt(payload, 1, 5);
+      assert.equal(byeMatch.status, "complete");
+      assert.equal(byeMatch.result_type, "bye");
+      assert.equal(byeMatch.winner_id, players[8]);
+      assert.equal(matchAt(payload, 2, 3).player_one_id, players[8]);
+      assert.equal(matchAt(payload, 1, 1).status, "draft");
+
+      const first = matchAt(payload, 1, 1);
+      const won = await request(`/api/admin/matches/${first.id}/winner`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { winner_id: first.player_one_id, expected_winner_id: null },
+      });
+      assert.equal(won.response.status, 200, JSON.stringify(won.payload));
+      assert.equal(matchAt(won.payload, 1, 1).result_type, "played");
+      assert.equal(matchAt(won.payload, 2, 1).player_one_id, first.player_one_id);
+    });
+
+    await t.test("bracket: a published draw is locked against re-publish, edits and capacity changes", async () => {
+      const admin = await login(adminCredentials);
+      const before = sql(`SELECT COUNT(*), SUM(winner_id IS NOT NULL) FROM matches WHERE tournament_id = ${BRACKET}`);
+      const draw = await request(`/api/admin/tournaments/${BRACKET}/draw`, { cookie: admin.cookie });
+      const republish = await request(`/api/admin/tournaments/${BRACKET}/draw/publish`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+      });
+      assert.equal(republish.response.status, 409);
+      const edit = await request(`/api/admin/tournaments/${BRACKET}/draw`, {
+        method: "PUT",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { version: draw.payload.draw.version, slots: draw.payload.slots },
+      });
+      assert.equal(edit.response.status, 409);
+      const capacity = await request(`/api/admin/tournaments/${BRACKET}`, {
+        method: "PATCH",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: await tournamentSettings(admin, { capacity: 64 }),
+      });
+      assert.equal(capacity.response.status, 409, JSON.stringify(capacity.payload));
+      assert.equal(
+        sql(`SELECT COUNT(*), SUM(winner_id IS NOT NULL) FROM matches WHERE tournament_id = ${BRACKET}`),
+        before,
+      );
+      assert.equal(sql(`SELECT capacity FROM tournaments WHERE id = ${BRACKET}`), "32");
+
+      const lateDeadline = await request(`/api/admin/tournaments/${BRACKET}`, {
+        method: "PATCH",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: await tournamentSettings(admin, { registration_deadline_at: "2027-09-02 10:00:00" }),
+      });
+      assert.equal(lateDeadline.response.status, 422);
+    });
+
+    await t.test("bracket: a stale tap is refused, a repeated tap is a no-op", async () => {
+      const admin = await login(adminCredentials);
+      const host = await createHost(admin, "bracket-host@matchpoint.test");
+      const { payload } = await request(`/api/admin/matches?tournament_id=${BRACKET}`, { cookie: host.cookie });
+      const match = matchAt(payload, 1, 2);
+      const tap = (session, winnerId, expected) =>
+        request(`/api/admin/matches/${match.id}/winner`, {
+          method: "POST",
+          cookie: session.cookie,
+          csrf: session.csrf,
+          json: { winner_id: winnerId, expected_winner_id: expected },
+        });
+      const auditCount = () =>
+        sql(`SELECT COUNT(*) FROM audit_log WHERE entity_type = 'match' AND entity_id = ${match.id}`);
+
+      assert.equal((await tap(admin, match.player_one_id, null)).response.status, 200);
+      const stale = await tap(host, match.player_two_id, null);
+      assert.equal(stale.response.status, 409);
+      assert.equal(stale.payload.conflict, true);
+      assert.equal(matchAt(stale.payload, 1, 2).winner_id, match.player_one_id);
+      assert.equal(sql(`SELECT winner_id FROM matches WHERE id = ${match.id}`), String(match.player_one_id));
+
+      const audits = auditCount();
+      const repeat = await tap(host, match.player_one_id, null);
+      assert.equal(repeat.response.status, 200);
+      assert.equal(auditCount(), audits);
+
+      const missing = await request(`/api/admin/matches/${match.id}/winner`, {
+        method: "POST",
+        cookie: host.cookie,
+        csrf: host.csrf,
+        json: { winner_id: match.player_two_id },
+      });
+      assert.equal(missing.response.status, 422);
+    });
+
+    await t.test("bracket: a correction previews and clears exactly the dependent results", async () => {
+      const admin = await login(adminCredentials);
+      const win = async (round, position, side = "one") => {
+        const { payload } = await request(`/api/admin/matches?tournament_id=${BRACKET}`, { cookie: admin.cookie });
+        const match = matchAt(payload, round, position);
+        const result = await request(`/api/admin/matches/${match.id}/winner`, {
+          method: "POST",
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          json: {
+            winner_id: side === "one" ? match.player_one_id : match.player_two_id,
+            expected_winner_id: match.winner_id,
+          },
+        });
+        assert.equal(result.response.status, 200, JSON.stringify(result.payload));
+        return result.payload;
+      };
+      for (const position of [3, 4]) await win(1, position);
+      await win(2, 1);
+      await win(2, 2);
+      let payload = await win(3, 1);
+      const roundTwo = matchAt(payload, 2, 1);
+      const roundThree = matchAt(payload, 3, 1);
+      assert.equal(roundThree.winner_id, roundTwo.winner_id);
+
+      const impact = await request(`/api/admin/matches/${roundTwo.id}/correction-impact`, { cookie: admin.cookie });
+      assert.equal(impact.response.status, 200);
+      assert.deepEqual(
+        impact.payload.impact.map((entry) => [entry.round_number, entry.bracket_position, entry.clears_result]),
+        [
+          [3, 1, true],
+          [4, 1, false],
+        ],
+      );
+
+      const corrected = await request(`/api/admin/matches/${roundTwo.id}/winner`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { winner_id: roundTwo.player_two_id, expected_winner_id: roundTwo.winner_id },
+      });
+      assert.equal(corrected.response.status, 200, JSON.stringify(corrected.payload));
+      payload = corrected.payload;
+      assert.equal(matchAt(payload, 2, 1).winner_id, roundTwo.player_two_id);
+      assert.equal(matchAt(payload, 3, 1).winner_id, null);
+      assert.equal(matchAt(payload, 3, 1).player_one_id, roundTwo.player_two_id);
+      assert.equal(matchAt(payload, 4, 1).player_one_id, null);
+      assert.equal(
+        sql(
+          `SELECT JSON_LENGTH(payload_json, '$.cleared_match_ids') FROM audit_log WHERE action = 'match.winner_corrected' AND entity_id = ${roundTwo.id}`,
+        ),
+        "2",
+      );
+    });
+
+    await t.test("bracket: clear a result, refuse clearing a bye, record a walkover", async () => {
+      const admin = await login(adminCredentials);
+      let { payload } = await request(`/api/admin/matches?tournament_id=${BRACKET}`, { cookie: admin.cookie });
+      const match = matchAt(payload, 1, 3);
+      const cleared = await request(`/api/admin/matches/${match.id}/clear`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { expected_winner_id: match.winner_id },
+      });
+      assert.equal(cleared.response.status, 200, JSON.stringify(cleared.payload));
+      payload = cleared.payload;
+      assert.equal(matchAt(payload, 1, 3).winner_id, null);
+      assert.notEqual(matchAt(payload, 1, 3).status, "complete");
+      assert.equal(matchAt(payload, 2, 2).player_one_id, null);
+      assert.equal(matchAt(payload, 2, 2).winner_id, null);
+
+      const bye = matchAt(payload, 1, 6);
+      const byeClear = await request(`/api/admin/matches/${bye.id}/clear`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { expected_winner_id: bye.winner_id },
+      });
+      assert.equal(byeClear.response.status, 409);
+
+      const walkover = await request(`/api/admin/matches/${match.id}/winner`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { winner_id: match.player_two_id, expected_winner_id: null, result_type: "walkover" },
+      });
+      assert.equal(walkover.response.status, 200, JSON.stringify(walkover.payload));
+      assert.equal(matchAt(walkover.payload, 1, 3).result_type, "walkover");
+      assert.equal(matchAt(walkover.payload, 2, 2).player_one_id, match.player_two_id);
+
+      const publicPage = await request("/api/public/tournament-page");
+      const publicMatch = publicPage.payload.matches.find((entry) => entry.id === match.id);
+      assert.equal(publicMatch.result_type, "walkover");
+      assert.equal(publicMatch.winner_side, "two");
+    });
+
+    await t.test("bracket: a player withdrawn after publish is flagged for a walkover", async () => {
+      const admin = await login(adminCredentials);
+      let { payload } = await request(`/api/admin/matches?tournament_id=${BRACKET}`, { cookie: admin.cookie });
+      // Round 2 match 2: the walkover winner from position 6 against the winner of round 1 match 4.
+      const match = matchAt(payload, 2, 2);
+      const playerId = match.player_one_id;
+      assert.equal(match.winner_id, null);
+      const detail = await request(`/api/admin/players/${playerId}`, { cookie: admin.cookie });
+      const player = detail.payload.player;
+      const cancelled = await request(`/api/admin/players/${playerId}`, {
+        method: "PATCH",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { ...player, sponsor_id: null, registration_status: "cancelled" },
+      });
+      assert.equal(cancelled.response.status, 200, JSON.stringify(cancelled.payload));
+      assert.equal(cancelled.payload.walkover_match_id, match.id);
+      ({ payload } = await request(`/api/admin/matches?tournament_id=${BRACKET}`, { cookie: admin.cookie }));
+      assert.equal(matchAt(payload, 2, 2).player_one_id, playerId);
+      assert.equal(matchAt(payload, 2, 2).player_one_withdrawn, true);
+      assert.equal(matchAt(payload, 2, 2).needs_walkover, true);
+      assert.equal(matchAt(payload, 2, 3).needs_walkover, false);
+    });
+
+    await t.test("bracket: reset needs the edition name, keeps the placements and is Administrator-only", async () => {
+      const admin = await login(adminCredentials);
+      const host = await login({ email: "bracket-host@matchpoint.test", password: "BracketHost2027!" });
+      sql(`INSERT INTO schedule_items (tournament_id, item_type, title, starts_at, duration_minutes, is_tournament_wide, is_automatic)
+        VALUES (${BRACKET}, 'break', 'Automatische pauze', '2027-09-01 11:00:00', 5, 1, 1),
+               (${BRACKET}, 'ceremony', 'Prijsuitreiking', '2027-09-01 18:00:00', 15, 1, 0)`);
+      const results = Number(
+        sql(
+          `SELECT COUNT(*) FROM matches WHERE tournament_id = ${BRACKET} AND winner_id IS NOT NULL AND result_type <> 'bye'`,
+        ),
+      );
+      const before = await request(`/api/admin/tournaments/${BRACKET}/draw`, { cookie: admin.cookie });
+      assert.equal(before.payload.draw.results_count, results);
+      assert.equal(before.payload.draw.tournament_name, "Bracket Test Open");
+
+      const reset = (session, confirm) =>
+        request(`/api/admin/tournaments/${BRACKET}/draw/reset`, {
+          method: "POST",
+          cookie: session.cookie,
+          csrf: session.csrf,
+          json: { confirm },
+        });
+      assert.equal((await reset(host, "Bracket Test Open")).response.status, 403);
+      assert.equal((await reset(admin, "bracket test open")).response.status, 422);
+      assert.equal(sql(`SELECT COUNT(*) FROM matches WHERE tournament_id = ${BRACKET}`), "31");
+
+      const done = await reset(admin, "Bracket Test Open");
+      assert.equal(done.response.status, 200, JSON.stringify(done.payload));
+      assert.equal(done.payload.results_lost, results);
+      assert.equal(done.payload.draw.status, "draft");
+      assert.equal(done.payload.draw.version, before.payload.draw.version + 1);
+      assert.equal(sql(`SELECT COUNT(*) FROM matches WHERE tournament_id = ${BRACKET}`), "0");
+      assert.equal(
+        sql(`SELECT GROUP_CONCAT(title) FROM schedule_items WHERE tournament_id = ${BRACKET}`),
+        "Prijsuitreiking",
+      );
+      // The player who withdrew after publish (position 6) loses the position; everyone else stays.
+      assert.deepEqual(done.payload.freed_positions, [6]);
+      assert.equal(done.payload.slots[5].player_id, null);
+      assert.equal(done.payload.slots.filter((slot) => slot.player_id !== null).length, 19);
+      assert.equal(
+        sql(
+          `SELECT JSON_EXTRACT(payload_json, '$.results_lost') FROM audit_log WHERE action = 'draw.reset' ORDER BY id DESC LIMIT 1`,
+        ),
+        String(results),
+      );
+    });
+
+    await t.test("bracket: concurrent draft saves conflict and a cancelled player frees the position", async () => {
+      const editorA = await login(adminCredentials);
+      const editorB = await login(adminCredentials);
+      const loaded = await request(`/api/admin/tournaments/${BRACKET}/draw`, { cookie: editorA.cookie });
+      const version = loaded.payload.draw.version;
+      const slots = loaded.payload.slots.map(({ position, player_id, is_bye }) => ({ position, player_id, is_bye }));
+
+      // A swaps positions 1 and 2; B saves from the same version and must not overwrite A.
+      const swapped = slots.map((slot) =>
+        slot.position === 1 ? { ...slots[1], position: 1 } : slot.position === 2 ? { ...slots[0], position: 2 } : slot,
+      );
+      const saveA = await request(`/api/admin/tournaments/${BRACKET}/draw`, {
+        method: "PUT",
+        cookie: editorA.cookie,
+        csrf: editorA.csrf,
+        json: { version, slots: swapped },
+      });
+      assert.equal(saveA.response.status, 200, JSON.stringify(saveA.payload));
+      const saveB = await request(`/api/admin/tournaments/${BRACKET}/draw`, {
+        method: "PUT",
+        cookie: editorB.cookie,
+        csrf: editorB.csrf,
+        json: { version, slots },
+      });
+      assert.equal(saveB.response.status, 409);
+      assert.equal(saveB.payload.conflict, true);
+      assert.equal(saveB.payload.slots[0].player_id, slots[1].player_id);
+
+      // Cancelling the player on position 1 frees it, and the draft can still be saved and published.
+      const playerId = saveB.payload.slots[0].player_id;
+      const detail = await request(`/api/admin/players/${playerId}`, { cookie: editorA.cookie });
+      const cancelled = await request(`/api/admin/players/${playerId}`, {
+        method: "PATCH",
+        cookie: editorA.cookie,
+        csrf: editorA.csrf,
+        json: { ...detail.payload.player, sponsor_id: null, registration_status: "cancelled" },
+      });
+      assert.equal(cancelled.response.status, 200, JSON.stringify(cancelled.payload));
+      assert.equal(cancelled.payload.freed_draw_position, 1);
+      const fresh = await request(`/api/admin/tournaments/${BRACKET}/draw`, { cookie: editorA.cookie });
+      assert.equal(fresh.payload.slots[0].player_id, null);
+      assert.equal(fresh.payload.slots[0].is_bye, false);
+
+      // Freed positions 1 and 6 both face a placed player, so a bye is valid there.
+      const repaired = fresh.payload.slots.map(({ position, player_id, is_bye }) => ({
+        position,
+        player_id,
+        is_bye: is_bye || player_id === null,
+      }));
+      const resaved = await request(`/api/admin/tournaments/${BRACKET}/draw`, {
+        method: "PUT",
+        cookie: editorA.cookie,
+        csrf: editorA.csrf,
+        json: { version: fresh.payload.draw.version, slots: repaired },
+      });
+      assert.equal(resaved.response.status, 200, JSON.stringify(resaved.payload));
+      const republished = await request(`/api/admin/tournaments/${BRACKET}/draw/publish`, {
+        method: "POST",
+        cookie: editorA.cookie,
+        csrf: editorA.csrf,
+      });
+      assert.equal(republished.response.status, 200, JSON.stringify(republished.payload));
+    });
+
+    await t.test("bracket: capacity cannot drop below confirmed players, results close with the edition", async () => {
+      const admin = await login(adminCredentials);
+      const { payload } = await request(`/api/admin/matches?tournament_id=${BRACKET}`, { cookie: admin.cookie });
+      const open = payload.matches.find((match) => match.round_number === 1 && match.status !== "complete");
+
+      sql(`UPDATE tournaments SET status = 'archived' WHERE id = ${BRACKET}`);
+      const archived = await request(`/api/admin/matches/${open.id}/winner`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { winner_id: open.player_one_id, expected_winner_id: null },
+      });
+      assert.equal(archived.response.status, 409);
+      assert.equal(archived.payload.results_open, false);
+      assert.equal(sql(`SELECT winner_id IS NULL FROM matches WHERE id = ${open.id}`), "1");
+      sql(`UPDATE tournaments SET status = 'live' WHERE id = ${BRACKET}`);
+
+      // Back to a draft draw with 33 confirmed players: 32 is too small.
+      await request(`/api/admin/tournaments/${BRACKET}/draw/reset`, {
+        method: "POST",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: { confirm: "Bracket Test Open" },
+      });
+      sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
+        WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 15)
+        SELECT ${BRACKET}, CONCAT('Extra ', n), CONCAT('extra', n, '@matchpoint.test'), '+31600000000', '1990-01-01', NOW(), 'x', 'confirmed', 'v', NOW(), 'v', NOW() FROM seq`);
+      const confirmed = Number(
+        sql(`SELECT COUNT(*) FROM players WHERE tournament_id = ${BRACKET} AND registration_status = 'confirmed'`),
+      );
+      assert.ok(confirmed > 32);
+      const grow = await request(`/api/admin/tournaments/${BRACKET}`, {
+        method: "PATCH",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: await tournamentSettings(admin, { capacity: 64 }),
+      });
+      assert.equal(grow.response.status, 200, JSON.stringify(grow.payload));
+      const shrink = await request(`/api/admin/tournaments/${BRACKET}`, {
+        method: "PATCH",
+        cookie: admin.cookie,
+        csrf: admin.csrf,
+        json: await tournamentSettings(admin, { capacity: 32 }),
+      });
+      assert.equal(shrink.response.status, 422);
+      assert.equal(sql(`SELECT capacity FROM tournaments WHERE id = ${BRACKET}`), "64");
     });
 
     await t.test("requires CSRF for logout and revokes the session", async () => {

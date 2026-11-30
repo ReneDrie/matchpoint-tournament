@@ -5318,3 +5318,109 @@ td {
     grid-template-columns: 1fr;
   }
 }
+
+/* Bracket protection (protect-live-bracket) */
+.primary.danger {
+  background: #b3261e;
+  box-shadow: 0 4px 12px rgba(179, 38, 30, 0.18);
+}
+.secondary.danger {
+  color: #b3261e;
+  border-color: #efc7c4;
+}
+.secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.draw-slot:disabled {
+  cursor: default;
+}
+.draw-slot:disabled > b {
+  visibility: hidden;
+}
+.draw-slot.withdrawn strong {
+  color: #a23a3a;
+  text-decoration: line-through;
+}
+.draw-slot.withdrawn small {
+  color: #a23a3a;
+  font-weight: 700;
+}
+.draw-player-pool button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.reset-draw-modal .winner-warning {
+  margin: 16px 0;
+}
+.reset-draw-confirm {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.reset-draw-confirm input {
+  height: 46px;
+  padding: 0 13px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.match-impact {
+  margin: 12px 0 0;
+  padding: 0 0 0 18px;
+  font-size: 11px;
+}
+.match-impact li + li {
+  margin-top: 4px;
+}
+.match-score-card footer .match-actions {
+  display: flex;
+  gap: 12px;
+}
+.match-score-card.needs-walkover {
+  border-color: #f0d89d;
+  box-shadow: inset 0 0 0 1px #f0d89d;
+}
+.match-flag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #fff3d6;
+  color: #775414;
+  font-size: 10px;
+  font-weight: 800;
+}
+.match-player-choice.withdrawn strong {
+  text-decoration: line-through;
+}
+.walkover-choices {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+.walkover-choices button {
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: white;
+  color: var(--purple);
+  font-weight: 700;
+  text-align: left;
+}
+.walkover-choices button.active {
+  border-color: var(--pink);
+  box-shadow: inset 0 0 0 1px var(--pink);
+}
+.results-closed {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f4eff5;
+  color: var(--purple);
+  font-size: 12px;
+  font-weight: 700;
+}
+.public-walkover {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 800;
+  opacity: 0.75;
+}

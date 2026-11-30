@@ -122,12 +122,12 @@ function validSpotifyTrackUrl(mixed $value): ?string
 
 function drawPayload(PDO $db, int $tournamentId): array
 {
-    $tournament = $db->prepare('SELECT id, capacity FROM tournaments WHERE id = ? LIMIT 1');
+    $tournament = $db->prepare('SELECT id, name, capacity FROM tournaments WHERE id = ? LIMIT 1');
     $tournament->execute([$tournamentId]);
     $edition = $tournament->fetch();
     if (!$edition) Http::json(['error' => 'Toernooi niet gevonden.'], 404);
     $capacity = (int)$edition['capacity'];
-    $drawStatement = $db->prepare('SELECT id, status, bracket_size, published_at, updated_at FROM draws WHERE tournament_id = ? LIMIT 1');
+    $drawStatement = $db->prepare('SELECT id, status, bracket_size, published_at, updated_at, version FROM draws WHERE tournament_id = ? LIMIT 1');
     $drawStatement->execute([$tournamentId]);
     $draw = $drawStatement->fetch();
     $sizeMismatch = $draw && (int)$draw['bracket_size'] !== $capacity;
@@ -163,6 +163,8 @@ function drawPayload(PDO $db, int $tournamentId): array
          WHERE p.tournament_id = ? AND p.registration_status = 'confirmed' ORDER BY p.name"
     );
     $players->execute([$tournamentId]);
+    $results = $db->prepare("SELECT COUNT(*) FROM matches WHERE tournament_id = ? AND winner_id IS NOT NULL AND (result_type IS NULL OR result_type <> 'bye')");
+    $results->execute([$tournamentId]);
     return [
         'draw' => [
             'id' => $draw ? (int)$draw['id'] : null,
@@ -170,6 +172,10 @@ function drawPayload(PDO $db, int $tournamentId): array
             'bracket_size' => $capacity,
             'published_at' => $sizeMismatch ? null : ($draw['published_at'] ?? null),
             'updated_at' => $draw['updated_at'] ?? null,
+            // Every save must send the version it was based on (0 while no draw exists yet).
+            'version' => $draw ? (int)$draw['version'] : 0,
+            'results_count' => (int)$results->fetchColumn(),
+            'tournament_name' => $edition['name'],
         ],
         'slots' => $slots,
         'players' => $players->fetchAll(),
@@ -180,10 +186,10 @@ function matchesPayload(PDO $db, int $tournamentId): array
 {
     $statement = $db->prepare(
         'SELECT m.id, m.round_number, m.bracket_position, m.player_one_id, m.player_two_id,
-                m.player_one_is_bye, m.player_two_is_bye, m.winner_id, m.next_match_id, m.next_match_slot,
+                m.player_one_is_bye, m.player_two_is_bye, m.winner_id, m.result_type, m.next_match_id, m.next_match_slot,
                 m.court_id, m.scheduled_at, m.duration_minutes, m.status, m.completed_at,
-                p1.name AS player_one_name, p1.player_number AS player_one_number,
-                p2.name AS player_two_name, p2.player_number AS player_two_number,
+                p1.name AS player_one_name, p1.player_number AS player_one_number, p1.registration_status AS player_one_status,
+                p2.name AS player_two_name, p2.player_number AS player_two_number, p2.registration_status AS player_two_status,
                 w.name AS winner_name, c.name AS court_name
          FROM matches m
          LEFT JOIN players p1 ON p1.id = m.player_one_id
@@ -200,9 +206,20 @@ function matchesPayload(PDO $db, int $tournamentId): array
         }
         $match['player_one_is_bye'] = (bool)$match['player_one_is_bye'];
         $match['player_two_is_bye'] = (bool)$match['player_two_is_bye'];
+        // A player who withdrew after the draw was published stays in the bracket; their next
+        // undecided match is flagged so staff record a walkover.
+        $withdrawn = static fn(?string $status): bool => in_array($status, ['cancelled', 'refunded'], true);
+        $match['player_one_withdrawn'] = $match['player_one_id'] !== null && $withdrawn($match['player_one_status']);
+        $match['player_two_withdrawn'] = $match['player_two_id'] !== null && $withdrawn($match['player_two_status']);
+        $match['needs_walkover'] = $match['winner_id'] === null && ($match['player_one_withdrawn'] || $match['player_two_withdrawn']);
+        unset($match['player_one_status'], $match['player_two_status']);
         return $match;
     }, $statement->fetchAll());
-    return ['matches' => $matches, 'round_count' => $matches ? max(array_column($matches, 'round_number')) : 0];
+    return [
+        'matches' => $matches,
+        'round_count' => $matches ? max(array_column($matches, 'round_number')) : 0,
+        'results_open' => resultsClosedReason($db, $tournamentId) === null,
+    ];
 }
 
 function publicTournamentPagePayload(PDO $db, array $tournament): array
@@ -235,7 +252,7 @@ function publicTournamentPagePayload(PDO $db, array $tournament): array
                     c.name AS court_name,
                     p1.name AS player_one_name, p1.player_number AS player_one_number,
                     p2.name AS player_two_name, p2.player_number AS player_two_number,
-                    w.name AS winner_name, w.player_number AS winner_number,
+                    w.name AS winner_name, w.player_number AS winner_number, m.result_type,
                     CASE WHEN m.winner_id = m.player_one_id THEN 'one' WHEN m.winner_id = m.player_two_id THEN 'two' ELSE NULL END AS winner_side
              FROM matches m
              LEFT JOIN courts c ON c.id = m.court_id
@@ -292,17 +309,116 @@ function publicTournamentPagePayload(PDO $db, array $tournament): array
     ];
 }
 
-function clearDownstreamResult(PDO $db, array $match, int $userId): void
+/**
+ * Later matches that lose a player (and possibly a result) when $match's winner changes or is cleared.
+ * Shared by the correction preview and by the actual clear, so the preview is always what happens.
+ *
+ * @return list<array{id:int, round_number:int, bracket_position:int, slot:string, clears_result:bool}>
+ */
+function downstreamImpact(PDO $db, array $match, bool $lock): array
 {
-    if ($match['next_match_id'] === null || $match['next_match_slot'] === null) return;
-    $nextStatement = $db->prepare('SELECT * FROM matches WHERE id = ? FOR UPDATE');
-    $nextStatement->execute([(int)$match['next_match_id']]);
-    $next = $nextStatement->fetch();
-    if (!$next) return;
-    if ($next['winner_id'] !== null) clearDownstreamResult($db, $next, $userId);
-    $slot = $match['next_match_slot'] === 'player_two' ? 'player_two_id' : 'player_one_id';
-    $db->prepare("UPDATE matches SET {$slot} = NULL, winner_id = NULL, completed_at = NULL,
-        status = IF(scheduled_at IS NULL, 'draft', 'scheduled'), updated_by = ? WHERE id = ?")->execute([$userId, (int)$next['id']]);
+    $impact = [];
+    $statement = $db->prepare('SELECT * FROM matches WHERE id = ?' . ($lock ? ' FOR UPDATE' : ''));
+    $current = $match;
+    while ($current['next_match_id'] !== null && $current['next_match_slot'] !== null) {
+        $statement->execute([(int)$current['next_match_id']]);
+        $next = $statement->fetch();
+        if (!$next) break;
+        $slot = $current['next_match_slot'] === 'player_two' ? 'player_two_id' : 'player_one_id';
+        $impact[] = [
+            'id' => (int)$next['id'],
+            'round_number' => (int)$next['round_number'],
+            'bracket_position' => (int)$next['bracket_position'],
+            'slot' => $slot,
+            'clears_result' => $next['winner_id'] !== null,
+        ];
+        if ($next['winner_id'] === null) break;
+        $current = $next;
+    }
+    return $impact;
+}
+
+function clearDownstreamResult(PDO $db, array $match, int $userId): array
+{
+    $impact = downstreamImpact($db, $match, true);
+    foreach ($impact as $entry) {
+        $db->prepare("UPDATE matches SET {$entry['slot']} = NULL, winner_id = NULL, result_type = NULL, completed_at = NULL,
+            status = IF(scheduled_at IS NULL, 'draft', 'scheduled'), updated_by = ? WHERE id = ?")->execute([$userId, $entry['id']]);
+    }
+    return $impact;
+}
+
+/** Why results cannot be changed for this edition right now, or null when they can. */
+function resultsClosedReason(PDO $db, int $tournamentId): ?string
+{
+    $statement = $db->prepare('SELECT t.status, d.status AS draw_status FROM tournaments t LEFT JOIN draws d ON d.tournament_id = t.id WHERE t.id = ? LIMIT 1');
+    $statement->execute([$tournamentId]);
+    $row = $statement->fetch();
+    if (!$row) return 'Toernooi niet gevonden.';
+    if ($row['draw_status'] !== 'published') return 'De loting is niet gepubliceerd; uitslagen kunnen nog niet worden ingevoerd.';
+    if (in_array($row['status'], ['completed', 'archived'], true)) return 'Dit toernooi is afgerond; uitslagen kunnen niet meer worden gewijzigd.';
+    return null;
+}
+
+/** Locks a match for a result change and checks everything the winner, walkover and clear routes share. */
+function lockMatchForResult(PDO $db, int $matchId, array $data): array
+{
+    if (!array_key_exists('expected_winner_id', $data)) Http::json(['error' => 'expected_winner_id ontbreekt.'], 422);
+    $expected = $data['expected_winner_id'] === null ? null : (int)$data['expected_winner_id'];
+    $db->beginTransaction();
+    $statement = $db->prepare('SELECT * FROM matches WHERE id = ? FOR UPDATE');
+    $statement->execute([$matchId]);
+    $match = $statement->fetch();
+    if (!$match) {
+        $db->rollBack();
+        Http::json(['error' => 'Wedstrijd niet gevonden.'], 404);
+    }
+    $reason = resultsClosedReason($db, (int)$match['tournament_id']);
+    if ($reason !== null) {
+        $db->rollBack();
+        Http::json(['error' => $reason] + matchesPayload($db, (int)$match['tournament_id']), 409);
+    }
+    if ((bool)$match['player_one_is_bye'] || (bool)$match['player_two_is_bye']) {
+        $db->rollBack();
+        Http::json(['error' => 'Deze wedstrijd is door een bye beslist en kan niet worden gewijzigd.'] + matchesPayload($db, (int)$match['tournament_id']), 409);
+    }
+    $match['expected_winner_id'] = $expected;
+    return $match;
+}
+
+function rejectStaleResult(PDO $db, array $match): never
+{
+    $db->rollBack();
+    Http::json([
+        'error' => 'Deze uitslag is intussen op een ander apparaat gewijzigd. Controleer de actuele stand en kies opnieuw.',
+        'conflict' => true,
+    ] + matchesPayload($db, (int)$match['tournament_id']), 409);
+}
+
+/**
+ * A placed player was cancelled or refunded. In a draft draw their position is freed so the draw
+ * can still be saved; after publish they stay in the bracket and their next undecided match is
+ * flagged for a walkover (see matchesPayload).
+ */
+function withdrawFromDraw(PDO $db, int $playerId, int $tournamentId, int $userId): array
+{
+    $statement = $db->prepare('SELECT d.id, d.status, ds.position FROM draws d JOIN draw_slots ds ON ds.draw_id = d.id WHERE d.tournament_id = ? AND ds.player_id = ? LIMIT 1');
+    $statement->execute([$tournamentId, $playerId]);
+    $placement = $statement->fetch();
+    if (!$placement) return [];
+    $position = (int)$placement['position'];
+    if ($placement['status'] === 'published') {
+        $next = $db->prepare('SELECT id, round_number, bracket_position FROM matches WHERE tournament_id = ? AND winner_id IS NULL AND (player_one_id = ? OR player_two_id = ?) ORDER BY round_number LIMIT 1');
+        $next->execute([$tournamentId, $playerId, $playerId]);
+        $match = $next->fetch();
+        if ($match) Audit::record($db, 'match.walkover_needed', 'match', (int)$match['id'], $userId, $tournamentId, ['player_id' => $playerId]);
+        return ['draw_position' => $position, 'walkover_match_id' => $match ? (int)$match['id'] : null];
+    }
+    $db->prepare('DELETE FROM draw_slots WHERE draw_id = ? AND player_id = ?')->execute([(int)$placement['id'], $playerId]);
+    $db->prepare('UPDATE draws SET version = version + 1 WHERE id = ?')->execute([(int)$placement['id']]);
+    $db->prepare('UPDATE players SET player_number = NULL WHERE id = ?')->execute([$playerId]);
+    Audit::record($db, 'draw.position_freed', 'draw', (int)$placement['id'], $userId, $tournamentId, ['player_id' => $playerId, 'position' => $position]);
+    return ['freed_draw_position' => $position];
 }
 
 function schedulePayload(PDO $db, int $tournamentId): array
@@ -892,6 +1008,7 @@ try {
         $deadline = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', (string)($data['registration_deadline_at'] ?? ''), $zone);
         if (!in_array($capacity, [32, 64, 128, 256], true)) Http::json(['error' => 'Kies een deelnemerslimiet van 32, 64, 128 of 256.'], 422);
         if (!$startsAt || !$deadline) Http::json(['error' => 'Vul een geldige toernooi- en inschrijfdatum in.'], 422);
+        if ($deadline > $startsAt) Http::json(['error' => 'De inschrijfdeadline kan niet na de start van het toernooi liggen.'], 422);
         if ($price < 0 || $price > 100000) Http::json(['error' => 'Het inschrijfbedrag is ongeldig.'], 422);
         if ($summaryEmail !== '' && !filter_var($summaryEmail, FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul een geldig e-mailadres voor de dagrapportage in.'], 422);
         if (!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $summaryTime)) Http::json(['error' => 'De tijd voor de dagrapportage is ongeldig.'], 422);
@@ -907,10 +1024,24 @@ try {
             $value = (int)($data[$field] ?? 0);
             if ($value < $minimum || $value > $maximum) Http::json(['error' => "De waarde voor {$field} is ongeldig."], 422);
         }
-        $currentCapacityStatement = $db->prepare('SELECT capacity FROM tournaments WHERE id = ? LIMIT 1');
+        $db->beginTransaction();
+        $currentCapacityStatement = $db->prepare('SELECT capacity FROM tournaments WHERE id = ? LIMIT 1 FOR UPDATE');
         $currentCapacityStatement->execute([$tournamentId]);
         $previousCapacity = $currentCapacityStatement->fetchColumn();
         if ($previousCapacity === false) Http::json(['error' => 'Toernooi niet gevonden.'], 404);
+        if ((int)$previousCapacity !== $capacity) {
+            $drawState = $db->prepare('SELECT status FROM draws WHERE tournament_id = ? LIMIT 1');
+            $drawState->execute([$tournamentId]);
+            if ($drawState->fetchColumn() === 'published') {
+                Http::json(['error' => 'De deelnemerslimiet kan niet wijzigen zolang de loting gepubliceerd is.'], 409);
+            }
+            $confirmedPlayers = $db->prepare("SELECT COUNT(*) FROM players WHERE tournament_id = ? AND registration_status = 'confirmed'");
+            $confirmedPlayers->execute([$tournamentId]);
+            $needed = (int)$confirmedPlayers->fetchColumn() + reservedSponsorSpots($db, $tournamentId);
+            if ($capacity < $needed) {
+                Http::json(['error' => "Er zijn al {$needed} plekken bezet of voor sponsors gereserveerd. Kies een limiet van minimaal {$needed}."], 422);
+            }
+        }
         $quarterFinalRound = max(1, (int)round(log($capacity, 2)) - 2);
         $statement = $db->prepare(
             'UPDATE tournaments SET name = ?, status = ?, starts_at = ?, registration_deadline_at = ?, timezone = ?,
@@ -935,15 +1066,16 @@ try {
             $draw->execute([$tournamentId]);
             $drawId = $draw->fetchColumn();
             if ($drawId !== false) {
-                $db->prepare('DELETE FROM matches WHERE tournament_id = ?')->execute([$tournamentId]);
+                // Only reachable for a draft draw (checked above), so no matches exist.
                 $db->prepare('DELETE FROM draw_slots WHERE draw_id = ? AND position > ?')->execute([(int)$drawId, $capacity]);
-                $db->prepare("UPDATE draws SET status = 'draft', bracket_size = ?, published_at = NULL, published_by = NULL WHERE id = ?")->execute([$capacity, (int)$drawId]);
+                $db->prepare('UPDATE draws SET bracket_size = ?, version = version + 1 WHERE id = ?')->execute([$capacity, (int)$drawId]);
                 $db->prepare('UPDATE players SET player_number = NULL WHERE tournament_id = ?')->execute([$tournamentId]);
                 $db->prepare('UPDATE players p JOIN draw_slots ds ON ds.player_id = p.id SET p.player_number = ds.position WHERE ds.draw_id = ?')->execute([(int)$drawId]);
                 Audit::record($db, 'draw.capacity_changed', 'draw', (int)$drawId, $user['id'], $tournamentId, ['from' => (int)$previousCapacity, 'to' => $capacity]);
             }
         }
         Audit::record($db, 'tournament.settings_updated', 'tournament', $tournamentId, $user['id'], $tournamentId, ['status' => $status, 'capacity' => $capacity]);
+        $db->commit();
         $updated = $db->prepare('SELECT * FROM tournaments WHERE id = ?');
         $updated->execute([$tournamentId]);
         Http::json(['tournament' => adminTournament($updated->fetch())]);
@@ -1055,14 +1187,27 @@ try {
             if ((int)$validPlayers->fetchColumn() !== count($playerIds)) Http::json(['error' => 'De loting bevat een speler die niet (meer) betaald is.'], 422);
         }
         ksort($normalized);
+        $basedOnVersion = isset($data['version']) && is_numeric($data['version']) ? (int)$data['version'] : null;
+        if ($basedOnVersion === null) Http::json(['error' => 'De versie van de loting ontbreekt. Herlaad de pagina.'], 422);
         $db->beginTransaction();
-        $db->prepare(
-            "INSERT INTO draws (tournament_id, status, bracket_size) VALUES (?, 'draft', ?)
-             ON DUPLICATE KEY UPDATE status = 'draft', bracket_size = VALUES(bracket_size), published_at = NULL, published_by = NULL, updated_at = NOW()"
-        )->execute([$tournamentId, $capacity]);
-        $drawIdStatement = $db->prepare('SELECT id FROM draws WHERE tournament_id = ?');
-        $drawIdStatement->execute([$tournamentId]);
-        $drawId = (int)$drawIdStatement->fetchColumn();
+        $existingDraw = $db->prepare('SELECT id, status, version FROM draws WHERE tournament_id = ? FOR UPDATE');
+        $existingDraw->execute([$tournamentId]);
+        $current = $existingDraw->fetch();
+        if ($current && $current['status'] === 'published') {
+            $db->rollBack();
+            Http::json(['error' => 'De loting is gepubliceerd en kan niet meer worden gewijzigd. Reset de loting om opnieuw te beginnen.'] + drawPayload($db, $tournamentId), 409);
+        }
+        if ($basedOnVersion !== ($current ? (int)$current['version'] : 0)) {
+            $db->rollBack();
+            Http::json(['error' => 'Iemand anders heeft de loting intussen gewijzigd. De actuele indeling is opnieuw geladen.', 'conflict' => true] + drawPayload($db, $tournamentId), 409);
+        }
+        if ($current) {
+            $drawId = (int)$current['id'];
+            $db->prepare('UPDATE draws SET bracket_size = ?, version = version + 1, updated_at = NOW() WHERE id = ?')->execute([$capacity, $drawId]);
+        } else {
+            $db->prepare("INSERT INTO draws (tournament_id, status, bracket_size, version) VALUES (?, 'draft', ?, 1)")->execute([$tournamentId, $capacity]);
+            $drawId = (int)$db->lastInsertId();
+        }
         $db->prepare('DELETE FROM draw_slots WHERE draw_id = ?')->execute([$drawId]);
         $insertSlot = $db->prepare('INSERT INTO draw_slots (draw_id, position, player_id, is_bye) VALUES (?, ?, ?, ?)');
         foreach ($normalized as $position => $slot) {
@@ -1072,7 +1217,6 @@ try {
         $db->prepare('UPDATE players SET player_number = NULL WHERE tournament_id = ?')->execute([$tournamentId]);
         $assignNumber = $db->prepare('UPDATE players SET player_number = ? WHERE id = ? AND tournament_id = ?');
         foreach ($normalized as $position => $slot) if ($slot['player_id'] !== null) $assignNumber->execute([$position, $slot['player_id'], $tournamentId]);
-        $db->prepare('DELETE FROM matches WHERE tournament_id = ?')->execute([$tournamentId]);
         Audit::record($db, 'draw.saved', 'draw', $drawId, $user['id'], $tournamentId, ['assigned_players' => count($playerIds)]);
         $db->commit();
         Http::json(drawPayload($db, $tournamentId));
@@ -1082,13 +1226,16 @@ try {
         $user = Auth::requireRole($db, ['administrator']);
         Auth::verifyCsrf($user);
         $tournamentId = (int)$matches[1];
+        $db->beginTransaction();
         $drawStatement = $db->prepare(
-            'SELECT d.id, d.bracket_size, t.capacity, t.default_match_minutes, t.final_round_match_minutes, t.final_round_starts_at
-             FROM draws d JOIN tournaments t ON t.id = d.tournament_id WHERE d.tournament_id = ? LIMIT 1'
+            'SELECT d.id, d.status, d.bracket_size, t.capacity, t.default_match_minutes, t.final_round_match_minutes, t.final_round_starts_at
+             FROM draws d JOIN tournaments t ON t.id = d.tournament_id WHERE d.tournament_id = ? LIMIT 1 FOR UPDATE'
         );
         $drawStatement->execute([$tournamentId]);
         $draw = $drawStatement->fetch();
         if (!$draw) Http::json(['error' => 'Sla eerst een conceptloting op.'], 409);
+        // Publishing never replaces existing matches: that is what the explicit reset is for.
+        if ($draw['status'] === 'published') Http::json(['error' => 'De loting is al gepubliceerd. Gebruik "Loting resetten" om opnieuw te beginnen.'], 409);
         $capacity = (int)$draw['capacity'];
         if ((int)$draw['bracket_size'] !== $capacity) Http::json(['error' => 'De grootte van de loting komt niet overeen met de huidige deelnemerslimiet.'], 409);
         $slotsStatement = $db->prepare(
@@ -1109,8 +1256,9 @@ try {
         for ($position = 1; $position <= $capacity; $position += 2) {
             if ($slots[$position]['is_bye'] && $slots[$position + 1]['is_bye']) Http::json(['error' => "Wedstrijd " . ((int)(($position + 1) / 2)) . ' bevat twee byes. Plaats minimaal één speler.'], 422);
         }
-        $db->beginTransaction();
-        $db->prepare('DELETE FROM matches WHERE tournament_id = ?')->execute([$tournamentId]);
+        $existingMatches = $db->prepare('SELECT COUNT(*) FROM matches WHERE tournament_id = ?');
+        $existingMatches->execute([$tournamentId]);
+        if ((int)$existingMatches->fetchColumn() > 0) Http::json(['error' => 'Er bestaan nog wedstrijden van een eerdere publicatie. Reset de loting eerst.'], 409);
         $insertMatch = $db->prepare(
             "INSERT INTO matches (tournament_id, round_number, bracket_position, player_one_id, player_two_id,
                 player_one_is_bye, player_two_is_bye, duration_minutes, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft')"
@@ -1138,7 +1286,7 @@ try {
         }
         $setOpeningMatch = $db->prepare(
             'UPDATE matches SET player_one_id = ?, player_two_id = ?, player_one_is_bye = ?, player_two_is_bye = ?,
-                winner_id = ?, status = ?, completed_at = ?, updated_by = ? WHERE id = ?'
+                winner_id = ?, result_type = ?, status = ?, completed_at = ?, updated_by = ? WHERE id = ?'
         );
         $advanceBye = $db->prepare('UPDATE matches SET player_one_id = IF(? = \'player_one\', ?, player_one_id), player_two_id = IF(? = \'player_two\', ?, player_two_id) WHERE id = ?');
         $matchPosition = 1;
@@ -1147,19 +1295,64 @@ try {
             $two = $slots[$position + 1];
             $byeWinner = $one['is_bye'] ? $two['player_id'] : ($two['is_bye'] ? $one['player_id'] : null);
             $setOpeningMatch->execute([$one['player_id'], $two['player_id'], $one['is_bye'] ? 1 : 0, $two['is_bye'] ? 1 : 0,
-                $byeWinner, $byeWinner ? 'complete' : 'draft', $byeWinner ? date('Y-m-d H:i:s') : null, $byeWinner ? $user['id'] : null, $matchIds[1][$matchPosition]]);
+                $byeWinner, $byeWinner ? 'bye' : null, $byeWinner ? 'complete' : 'draft', $byeWinner ? date('Y-m-d H:i:s') : null, $byeWinner ? $user['id'] : null, $matchIds[1][$matchPosition]]);
             if ($byeWinner !== null && $roundCount > 1) {
                 $slotName = $matchPosition % 2 === 1 ? 'player_one' : 'player_two';
                 $advanceBye->execute([$slotName, $byeWinner, $slotName, $byeWinner, $matchIds[2][(int)ceil($matchPosition / 2)]]);
             }
             $matchPosition++;
         }
-        $db->prepare("UPDATE draws SET status = 'published', published_at = NOW(), published_by = ? WHERE id = ?")->execute([$user['id'], (int)$draw['id']]);
+        $db->prepare("UPDATE draws SET status = 'published', published_at = NOW(), published_by = ?, version = version + 1 WHERE id = ?")->execute([$user['id'], (int)$draw['id']]);
         Audit::record($db, 'draw.published', 'draw', (int)$draw['id'], $user['id'], $tournamentId, ['matches_created' => $capacity - 1, 'rounds_created' => $roundCount]);
         $db->commit();
         $payload = drawPayload($db, $tournamentId);
         $payload['matches_created'] = $capacity - 1;
         Http::json($payload);
+    }
+
+    if ($method === 'POST' && preg_match('#^/api/admin/tournaments/(\d+)/draw/reset$#', $path, $matches)) {
+        $user = Auth::requireRole($db, ['administrator']);
+        Auth::verifyCsrf($user);
+        $tournamentId = (int)$matches[1];
+        $confirmation = trim((string)(Http::input()['confirm'] ?? ''));
+        $db->beginTransaction();
+        $statement = $db->prepare('SELECT d.id, d.status, t.name FROM draws d JOIN tournaments t ON t.id = d.tournament_id WHERE d.tournament_id = ? FOR UPDATE');
+        $statement->execute([$tournamentId]);
+        $draw = $statement->fetch();
+        if (!$draw || $draw['status'] !== 'published') {
+            $db->rollBack();
+            Http::json(['error' => 'Alleen een gepubliceerde loting kan worden gereset.'], 409);
+        }
+        if ($confirmation !== trim((string)$draw['name'])) {
+            $db->rollBack();
+            Http::json(['error' => 'Typ de naam van het toernooi exact over om de reset te bevestigen.'], 422);
+        }
+        $results = $db->prepare("SELECT COUNT(*) FROM matches WHERE tournament_id = ? AND winner_id IS NOT NULL AND (result_type IS NULL OR result_type <> 'bye')");
+        $results->execute([$tournamentId]);
+        $resultsLost = (int)$results->fetchColumn();
+        $deletedMatches = $db->prepare('DELETE FROM matches WHERE tournament_id = ?');
+        $deletedMatches->execute([$tournamentId]);
+        $deletedBreaks = $db->prepare('DELETE FROM schedule_items WHERE tournament_id = ? AND is_automatic = 1');
+        $deletedBreaks->execute([$tournamentId]);
+        $db->prepare("UPDATE draws SET status = 'draft', published_at = NULL, published_by = NULL, version = version + 1 WHERE id = ?")->execute([(int)$draw['id']]);
+        // Players who withdrew while the draw was published lose their position now, as they
+        // would have in a draft; otherwise the next draft save would be refused.
+        $withdrawn = $db->prepare("SELECT ds.position, ds.player_id FROM draw_slots ds JOIN players p ON p.id = ds.player_id WHERE ds.draw_id = ? AND p.registration_status <> 'confirmed' ORDER BY ds.position");
+        $withdrawn->execute([(int)$draw['id']]);
+        $freed = $withdrawn->fetchAll();
+        foreach ($freed as $slot) {
+            $db->prepare('DELETE FROM draw_slots WHERE draw_id = ? AND player_id = ?')->execute([(int)$draw['id'], (int)$slot['player_id']]);
+            $db->prepare('UPDATE players SET player_number = NULL WHERE id = ?')->execute([(int)$slot['player_id']]);
+        }
+        $freedPositions = array_map(static fn(array $slot): int => (int)$slot['position'], $freed);
+        Audit::record($db, 'draw.reset', 'draw', (int)$draw['id'], $user['id'], $tournamentId, [
+            'matches_deleted' => $deletedMatches->rowCount(),
+            'results_lost' => $resultsLost,
+            'automatic_breaks_deleted' => $deletedBreaks->rowCount(),
+            'freed_positions' => $freedPositions,
+        ]);
+        $db->commit();
+        Http::json(drawPayload($db, $tournamentId) + ['results_lost' => $resultsLost, 'freed_positions' => $freedPositions]);
     }
 
     if ($method === 'GET' && $path === '/api/admin/matches') {
@@ -1171,36 +1364,78 @@ try {
     if ($method === 'POST' && preg_match('#^/api/admin/matches/(\d+)/winner$#', $path, $matches)) {
         $user = Auth::requireRole($db, ['administrator', 'host']);
         Auth::verifyCsrf($user);
-        $matchId = (int)$matches[1];
-        $winnerId = (int)(Http::input()['winner_id'] ?? 0);
-        $db->beginTransaction();
-        $statement = $db->prepare('SELECT * FROM matches WHERE id = ? FOR UPDATE');
-        $statement->execute([$matchId]);
-        $match = $statement->fetch();
-        if (!$match) {
-            $db->rollBack();
-            Http::json(['error' => 'Wedstrijd niet gevonden.'], 404);
-        }
+        $data = Http::input();
+        $winnerId = (int)($data['winner_id'] ?? 0);
+        $resultType = (string)($data['result_type'] ?? 'played');
+        if (!in_array($resultType, ['played', 'walkover'], true)) Http::json(['error' => 'Ongeldig type uitslag.'], 422);
+        $match = lockMatchForResult($db, (int)$matches[1], $data);
+        $matchId = (int)$match['id'];
         $participants = array_values(array_filter([(int)($match['player_one_id'] ?? 0), (int)($match['player_two_id'] ?? 0)]));
         if ($winnerId <= 0 || !in_array($winnerId, $participants, true)) {
             $db->rollBack();
             Http::json(['error' => 'Kies één van de spelers in deze wedstrijd.'], 422);
         }
-        if ((bool)$match['player_one_is_bye'] || (bool)$match['player_two_is_bye'] || count($participants) !== 2) {
+        if (count($participants) !== 2) {
             $db->rollBack();
             Http::json(['error' => 'Deze wedstrijd kan nog niet handmatig worden afgerond.'], 409);
         }
-        $corrected = $match['winner_id'] !== null && (int)$match['winner_id'] !== $winnerId;
-        if ($corrected) clearDownstreamResult($db, $match, (int)$user['id']);
-        $db->prepare("UPDATE matches SET winner_id = ?, status = 'complete', completed_at = NOW(), updated_by = ? WHERE id = ?")
-            ->execute([$winnerId, $user['id'], $matchId]);
+        $current = $match['winner_id'] !== null ? (int)$match['winner_id'] : null;
+        // The same tap twice (double tap, retry, two hosts agreeing) changes nothing.
+        if ($current === $winnerId && $match['result_type'] === $resultType) {
+            $db->rollBack();
+            Http::json(matchesPayload($db, (int)$match['tournament_id']));
+        }
+        // Only change what the client actually saw; anything else is a stale view.
+        if ($current !== $match['expected_winner_id']) rejectStaleResult($db, $match);
+        $corrected = $current !== null && $current !== $winnerId;
+        $cleared = $corrected ? clearDownstreamResult($db, $match, (int)$user['id']) : [];
+        $db->prepare("UPDATE matches SET winner_id = ?, result_type = ?, status = 'complete', completed_at = NOW(), updated_by = ? WHERE id = ?")
+            ->execute([$winnerId, $resultType, $user['id'], $matchId]);
         if ($match['next_match_id'] !== null && $match['next_match_slot'] !== null) {
             $slot = $match['next_match_slot'] === 'player_two' ? 'player_two_id' : 'player_one_id';
             $db->prepare("UPDATE matches SET {$slot} = ?, updated_by = ? WHERE id = ?")->execute([$winnerId, $user['id'], (int)$match['next_match_id']]);
         }
-        Audit::record($db, $corrected ? 'match.winner_corrected' : 'match.winner_selected', 'match', $matchId, $user['id'], (int)$match['tournament_id'], ['winner_id' => $winnerId]);
+        $action = $corrected ? 'match.winner_corrected' : ($current !== null ? 'match.result_type_changed' : 'match.winner_selected');
+        Audit::record($db, $action, 'match', $matchId, $user['id'], (int)$match['tournament_id'], [
+            'winner_id' => $winnerId,
+            'result_type' => $resultType,
+            'previous_winner_id' => $current,
+            'cleared_match_ids' => array_column($cleared, 'id'),
+        ]);
         $db->commit();
         Http::json(matchesPayload($db, (int)$match['tournament_id']));
+    }
+
+    if ($method === 'POST' && preg_match('#^/api/admin/matches/(\d+)/clear$#', $path, $matches)) {
+        $user = Auth::requireRole($db, ['administrator', 'host']);
+        Auth::verifyCsrf($user);
+        $match = lockMatchForResult($db, (int)$matches[1], Http::input());
+        $current = $match['winner_id'] !== null ? (int)$match['winner_id'] : null;
+        if ($current === null && $match['expected_winner_id'] === null) {
+            $db->rollBack();
+            Http::json(matchesPayload($db, (int)$match['tournament_id']));
+        }
+        if ($current !== $match['expected_winner_id']) rejectStaleResult($db, $match);
+        $cleared = clearDownstreamResult($db, $match, (int)$user['id']);
+        $db->prepare("UPDATE matches SET winner_id = NULL, result_type = NULL, completed_at = NULL,
+            status = IF(scheduled_at IS NULL, 'draft', 'scheduled'), updated_by = ? WHERE id = ?")->execute([$user['id'], (int)$match['id']]);
+        Audit::record($db, 'match.result_cleared', 'match', (int)$match['id'], $user['id'], (int)$match['tournament_id'], [
+            'previous_winner_id' => $current,
+            'cleared_match_ids' => array_column($cleared, 'id'),
+        ]);
+        $db->commit();
+        Http::json(matchesPayload($db, (int)$match['tournament_id']));
+    }
+
+    if ($method === 'GET' && preg_match('#^/api/admin/matches/(\d+)/correction-impact$#', $path, $matches)) {
+        Auth::requireRole($db, ['administrator', 'host']);
+        $statement = $db->prepare('SELECT * FROM matches WHERE id = ?');
+        $statement->execute([(int)$matches[1]]);
+        $match = $statement->fetch();
+        if (!$match) Http::json(['error' => 'Wedstrijd niet gevonden.'], 404);
+        // Nothing downstream changes when the match has no result yet.
+        $impact = $match['winner_id'] === null ? [] : downstreamImpact($db, $match, false);
+        Http::json(['match_id' => (int)$match['id'], 'winner_id' => $match['winner_id'] !== null ? (int)$match['winner_id'] : null, 'impact' => $impact]);
     }
 
     if ($method === 'GET' && preg_match('#^/api/admin/tournaments/(\d+)/schedule$#', $path, $matches)) {
@@ -1473,7 +1708,7 @@ try {
         }
         $status = (string)($data['registration_status'] ?? 'confirmed');
         if (!in_array($status, ['payment_pending', 'confirmed', 'cancelled', 'refunded'], true)) Http::json(['error' => 'Ongeldige deelnemersstatus.'], 422);
-        $current = $db->prepare('SELECT tournament_id FROM players WHERE id = ? LIMIT 1');
+        $current = $db->prepare('SELECT tournament_id, registration_status FROM players WHERE id = ? LIMIT 1');
         $current->execute([$playerId]);
         $existing = $current->fetch();
         if (!$existing) Http::json(['error' => 'Deelnemer niet gevonden.'], 404);
@@ -1503,7 +1738,11 @@ try {
             trim((string)$data['entrance_song_query']), $status, $playerId,
         ]);
         Audit::record($db, 'player.updated', 'player', $playerId, $user['id'], $tournamentId, ['sponsor_id' => $sponsorId, 'registration_status' => $status]);
-        Http::json(['player_id' => $playerId, 'updated' => true]);
+        $response = ['player_id' => $playerId, 'updated' => true];
+        // Only confirmed players can be placed, so any move away from confirmed affects the draw.
+        $withdrawn = $existing['registration_status'] === 'confirmed' && $status !== 'confirmed';
+        if ($withdrawn) $response += withdrawFromDraw($db, $playerId, $tournamentId, (int)$user['id']);
+        Http::json($response);
     }
 
     if ($method === 'GET' && $path === '/api/admin/sponsors') {

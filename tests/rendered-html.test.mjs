@@ -279,7 +279,10 @@ test("keeps registration configuration and validation wired to the API", async (
   assert.match(router, /court\.created/);
   assert.match(router, /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/);
   assert.match(drawHooks, /\/draw\/publish/);
-  assert.match(matchHooks, /\/matches\/\$\{selected\.match\.id\}\/winner/);
+  assert.match(matchHooks, /\/matches\/\$\{selected\.match\.id\}\/\$\{path\}/);
+  assert.match(matchHooks, /expected_winner_id: selected\.match\.winner_id/);
+  assert.match(matchHooks, /usePolling\(/);
+  assert.match(drawHooks, /\/draw\/reset/);
   assert.match(scheduleHooks, /\/schedule\/plan/);
   assert.match(scheduleHooks, /\/schedule\/swap/);
   assert.match(presentationHooks, /\/slides\/upload/);

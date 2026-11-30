@@ -2,6 +2,7 @@
 
 import type { StaffUser } from "../shared/types";
 import { DrawSlotModal } from "./DrawSlotModal";
+import { ResetDrawModal } from "./ResetDrawModal";
 import { useDraw } from "./Draw.hooks";
 
 export function Draw({ tournamentId, user }: { tournamentId: number; user: StaffUser }) {
@@ -39,24 +40,33 @@ export function Draw({ tournamentId, user }: { tournamentId: number; user: Staff
           </div>
           <h2>{data.draw.bracket_size} posities</h2>
           <small>
-            Klik op een beschikbare speler om die op de eerstvolgende lege positie te zetten, of open een positie om
-            expliciet een speler of bye te kiezen.
+            {draw.published
+              ? "De loting is gepubliceerd en staat vast. Uitslagen voer je in bij Wedstrijden."
+              : "Klik op een beschikbare speler om die op de eerstvolgende lege positie te zetten, of open een positie om expliciet een speler of bye te kiezen."}
           </small>
         </div>
         <div className="draw-heading-actions">
-          <span className={`draw-save-indicator ${draw.saving ? "saving" : draw.saved ? "saved" : ""}`}>
-            {draw.saving ? "Concept opslaan…" : draw.saved ? "✓ Concept opgeslagen" : "Automatisch opslaan actief"}
-          </span>
-          <button
-            className="secondary"
-            onClick={draw.fillEmptyWithByes}
-            disabled={draw.emptyCount === 0 || draw.saving}
-          >
-            Resterende als bye
-          </button>
-          <button className="primary" onClick={draw.publish} disabled={draw.emptyCount > 0 || draw.saving}>
-            {data.draw.status === "published" ? "Opnieuw publiceren" : "Loting publiceren"}
-          </button>
+          {draw.published ? (
+            <button className="secondary danger" onClick={draw.openReset} disabled={draw.saving}>
+              Loting resetten
+            </button>
+          ) : (
+            <>
+              <span className={`draw-save-indicator ${draw.saving ? "saving" : draw.saved ? "saved" : ""}`}>
+                {draw.saving ? "Concept opslaan…" : draw.saved ? "✓ Concept opgeslagen" : "Automatisch opslaan actief"}
+              </span>
+              <button
+                className="secondary"
+                onClick={draw.fillEmptyWithByes}
+                disabled={draw.emptyCount === 0 || draw.saving}
+              >
+                Resterende als bye
+              </button>
+              <button className="primary" onClick={draw.publish} disabled={draw.emptyCount > 0 || draw.saving}>
+                Loting publiceren
+              </button>
+            </>
+          )}
         </div>
       </section>
       {draw.error && <p className="settings-message error">{draw.error}</p>}
@@ -100,7 +110,7 @@ export function Draw({ tournamentId, user }: { tournamentId: number; user: Staff
               <div className="draw-no-results">Geen beschikbare spelers.</div>
             ) : (
               draw.filteredPlayers.map((player) => (
-                <button key={player.id} onClick={() => draw.assignFirstEmpty(player)}>
+                <button key={player.id} onClick={() => draw.assignFirstEmpty(player)} disabled={draw.published}>
                   <span>
                     {player.name
                       .split(" ")
@@ -132,7 +142,7 @@ export function Draw({ tournamentId, user }: { tournamentId: number; user: Staff
             <button
               className="draw-clear"
               onClick={draw.clearDraw}
-              disabled={draw.assignedCount === 0 && draw.byeCount === 0}
+              disabled={draw.published || (draw.assignedCount === 0 && draw.byeCount === 0)}
             >
               Loting leegmaken
             </button>
@@ -151,9 +161,9 @@ export function Draw({ tournamentId, user }: { tournamentId: number; user: Staff
                   <span>Wedstrijd {Math.floor((one.position - 1) / 2) + 1}</span>
                   <small>Ronde 1</small>
                 </header>
-                <DrawSlotButton slot={one} open={() => draw.openSlot(one.position)} />
+                <DrawSlotButton slot={one} locked={draw.published} open={() => draw.openSlot(one.position)} />
                 <div className="draw-versus">VS</div>
-                {two && <DrawSlotButton slot={two} open={() => draw.openSlot(two.position)} />}
+                {two && <DrawSlotButton slot={two} locked={draw.published} open={() => draw.openSlot(two.position)} />}
               </article>
             ))}
           </div>
@@ -172,29 +182,49 @@ export function Draw({ tournamentId, user }: { tournamentId: number; user: Staff
           close={draw.closePicker}
         />
       )}
+      {draw.resetOpen && (
+        <ResetDrawModal
+          tournamentName={data.draw.tournament_name}
+          resultsCount={data.draw.results_count}
+          confirmation={draw.resetConfirm}
+          setConfirmation={draw.setResetConfirm}
+          busy={draw.saving}
+          close={draw.closeReset}
+          reset={draw.reset}
+        />
+      )}
     </div>
   );
 }
 
 function DrawSlotButton({
   slot,
+  locked,
   open,
 }: {
   slot: {
     position: number;
     player_id: number | null;
     is_bye: boolean;
-    player: { name: string; email: string; sponsor_name: string | null } | null;
+    player: { name: string; email: string; sponsor_name: string | null; registration_status?: string } | null;
   };
+  locked: boolean;
   open: () => void;
 }) {
+  const withdrawn = Boolean(
+    slot.player && slot.player.registration_status && slot.player.registration_status !== "confirmed",
+  );
   return (
-    <button className={`draw-slot ${slot.player_id ? "filled" : slot.is_bye ? "bye" : "empty"}`} onClick={open}>
+    <button
+      className={`draw-slot ${slot.player_id ? "filled" : slot.is_bye ? "bye" : "empty"} ${withdrawn ? "withdrawn" : ""}`}
+      onClick={open}
+      disabled={locked}
+    >
       <span className="draw-position">{slot.position}</span>
       {slot.player ? (
         <div>
           <strong>{slot.player.name}</strong>
-          <small>{slot.player.sponsor_name ?? slot.player.email}</small>
+          <small>{withdrawn ? "Afgemeld" : (slot.player.sponsor_name ?? slot.player.email)}</small>
         </div>
       ) : slot.is_bye ? (
         <div>

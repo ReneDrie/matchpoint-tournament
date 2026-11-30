@@ -100,8 +100,15 @@ export function usePlayers({ user, rows, reload }: { user: StaffUser; rows: Play
     if (tab === "waitlist" && waitlist.length === 0) void loadWaitlist();
   }
 
+  // Called after a player is saved: shows what a cancellation did to the draw.
+  async function playerSaved(message?: string) {
+    setNotice(message ?? "");
+    await reload();
+  }
+
   return {
     activeTab,
+    playerSaved,
     selectTab,
     search,
     setSearch,
@@ -135,7 +142,7 @@ export function usePlayerForm({
   sponsors: Sponsor[];
   player?: PlayerDetail;
   initialSponsorId?: string;
-  saved: () => Promise<void>;
+  saved: (notice?: string) => Promise<void>;
   close: () => void;
 }) {
   const [form, setForm] = useState({
@@ -182,9 +189,19 @@ export function usePlayerForm({
       setBusy(false);
       return;
     }
-    await saved();
+    await saved(drawNotice(result));
     close();
   }
 
   return { form, update, busy, error, complete, submit };
+}
+
+function drawNotice(result: { freed_draw_position?: number; walkover_match_id?: number | null }) {
+  if (result.freed_draw_position) {
+    return `De speler is uit de conceptloting gehaald: positie ${result.freed_draw_position} is nu leeg.`;
+  }
+  if (result.walkover_match_id) {
+    return "De speler blijft in het gepubliceerde schema. De eerstvolgende wedstrijd van deze speler is gemarkeerd: leg daar een walkover vast.";
+  }
+  return undefined;
 }

@@ -87,9 +87,24 @@ export type TournamentDraw = {
   bracket_size: number;
   published_at: string | null;
   updated_at: string | null;
+  /** The version a save must be based on; 0 while no draw exists yet. */
+  version: number;
+  /** Completed results (byes excluded) that a reset would remove. */
+  results_count: number;
+  tournament_name: string;
 };
 
 export type DrawData = { draw: TournamentDraw; slots: DrawSlot[]; players: DrawPlayer[] };
+
+export type MatchResultType = "played" | "bye" | "walkover";
+
+export type CorrectionImpact = {
+  id: number;
+  round_number: number;
+  bracket_position: number;
+  slot: "player_one_id" | "player_two_id";
+  clears_result: boolean;
+};
 
 export type TournamentMatch = {
   id: number;
@@ -105,6 +120,11 @@ export type TournamentMatch = {
   player_two_is_bye: boolean;
   winner_id: number | null;
   winner_name: string | null;
+  result_type: MatchResultType | null;
+  player_one_withdrawn: boolean;
+  player_two_withdrawn: boolean;
+  /** A player withdrew after publish; staff should record a walkover. */
+  needs_walkover: boolean;
   next_match_id: number | null;
   next_match_slot: "player_one" | "player_two" | null;
   court_id: number | null;
@@ -115,7 +135,7 @@ export type TournamentMatch = {
   completed_at: string | null;
 };
 
-export type MatchesData = { matches: TournamentMatch[]; round_count: number };
+export type MatchesData = { matches: TournamentMatch[]; round_count: number; results_open: boolean };
 
 export type ScheduleItem = {
   id: number;
@@ -191,6 +211,7 @@ export type PublicMatch = {
   winner_name: string | null;
   winner_number: number | null;
   winner_side: "one" | "two" | null;
+  result_type: MatchResultType | null;
 };
 
 export type PublicScheduleItem = {
