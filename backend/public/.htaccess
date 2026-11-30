@@ -1,0 +1,22 @@
+# Matchpoint Tournament API — the only web-exposed backend folder.
+# On TransIP its contents are uploaded to public_html/tournament/api/.
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  # Uploaded media is served as plain files; nothing in uploads/ is ever executed.
+  RewriteRule ^uploads/.*\.(php\d?|phtml|phar)$ - [F,NC]
+  RewriteRule ^(app-root(\.example)?\.php|\.user\.ini)$ - [F]
+  # Everything that is not an existing file goes to the front controller.
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^ index.php [QSA,L]
+</IfModule>
+
+<IfModule mod_headers.c>
+  # API responses get their security headers from index.php. Uploaded media is served as
+  # static files and never passes through PHP, so those responses get the headers here.
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" "expr=%{REQUEST_URI} =~ m#/uploads/#"
+  Header always set X-Content-Type-Options "nosniff" "expr=%{REQUEST_URI} =~ m#/uploads/#"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin" "expr=%{REQUEST_URI} =~ m#/uploads/#"
+  Header always set Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'" "expr=%{REQUEST_URI} =~ m#/uploads/#"
+</IfModule>

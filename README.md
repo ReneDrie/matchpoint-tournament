@@ -44,7 +44,7 @@ De openbare inschrijfcapaciteit houdt ongebruikte spelersplekken van actieve spo
 Het project gebruikt ESLint voor React/TypeScript-codekwaliteit en Prettier voor consistente opmaak. Gebruik tijdens ontwikkeling:
 
 ```bash
-npm run check       # ESLint en opmaak controleren
+npm run check       # ESLint, opmaak en TypeScript controleren
 npm run lint:fix    # automatisch herstelbare ESLint-regels toepassen
 npm run format      # alle ondersteunde bestanden formatteren
 npm run test:integration # geïsoleerde API/MySQL-tests voor betaling en autorisatie
@@ -123,10 +123,16 @@ For local development only, the seeded administrator used for API testing is `in
 docker compose exec api php bin/create-admin.php email@example.nl "Naam" "een-sterk-wachtwoord"
 ```
 
-Existing prototype databases can be upgraded by applying the SQL files in `backend/database/migrations` in numeric order. New databases are initialized directly from `backend/database/schema.sql`.
+Database changes are numbered SQL files in `backend/database/migrations`, applied with `php bin/migrate.php` and recorded in `schema_migrations`. New local databases are initialized directly from `backend/database/schema.sql`, which always equals the result of all migrations; the integration tests enforce that.
 
 See `docs/IMPLEMENTATION_STATUS.md` for the current progress and next implementation step. `docs/IMPLEMENTATION_PLAN.md` contains the architecture, decisions and complete phased roadmap.
 
 ## Production direction
 
-The backend targets PHP 8.2+ and MySQL 8. For TransIP, build the frontend with `/tournament` as its base path, publish the static assets in that subfolder, route `/tournament/api` to `backend/public`, run Composer with production flags, provide environment variables outside the public directory, import `backend/database/schema.sql`, and require HTTPS.
+Production is TransIP shared hosting (Apache, PHP 8.2+, MySQL 8) under `/tournament`, without Node at runtime:
+
+- The frontend is a Next.js static export (`npm run build` → `out/`). The build fails without `NEXT_PUBLIC_API_URL`.
+- Only `backend/public` is web-exposed, at `/tournament/api`. Code, Composer packages, SQL files and `.env` live outside the web root.
+- `npm run release` assembles the upload folders in `release/`, and `docker-compose.transip.yml` serves that exact layout locally as a rehearsal.
+
+The full procedure is in `docs/DEPLOYMENT_TRANSIP.md`.

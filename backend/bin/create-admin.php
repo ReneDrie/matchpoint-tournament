@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Matchpoint\Database;
 
-require dirname(__DIR__) . '/vendor/autoload.php';
+require dirname(__DIR__) . '/bootstrap.php';
 
 [$script, $email, $name, $password] = array_pad($argv, 4, null);
 if (!$email || !$name || !$password || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($password) < 12) {

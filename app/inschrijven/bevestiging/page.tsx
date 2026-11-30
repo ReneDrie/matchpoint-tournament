@@ -1,6 +1,17 @@
-import { PaymentConfirmation } from "../../components/PaymentConfirmation/PaymentConfirmation";
+"use client";
 
-export default async function BevestigingPage({ searchParams }: { searchParams: Promise<{ token?: string }> }) {
-  const { token = "" } = await searchParams;
-  return <PaymentConfirmation token={token} />;
+import { Suspense } from "react";
+import { PaymentConfirmation } from "../../components/PaymentConfirmation/PaymentConfirmation";
+import { useQueryToken } from "../../components/shared/useQueryToken";
+
+function Content() {
+  return <PaymentConfirmation token={useQueryToken()} />;
+}
+
+export default function BevestigingPage() {
+  return (
+    <Suspense fallback={null}>
+      <Content />
+    </Suspense>
+  );
 }

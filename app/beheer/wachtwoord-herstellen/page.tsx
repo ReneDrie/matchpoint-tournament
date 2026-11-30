@@ -1,10 +1,17 @@
-import { PasswordReset } from "../../components/PasswordReset/PasswordReset";
+"use client";
 
-export default async function WachtwoordHerstellenPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ token?: string }>;
-}) {
-  const { token = "" } = await searchParams;
-  return <PasswordReset token={token} />;
+import { Suspense } from "react";
+import { PasswordReset } from "../../components/PasswordReset/PasswordReset";
+import { useQueryToken } from "../../components/shared/useQueryToken";
+
+function Content() {
+  return <PasswordReset token={useQueryToken()} />;
+}
+
+export default function WachtwoordHerstellenPage() {
+  return (
+    <Suspense fallback={null}>
+      <Content />
+    </Suspense>
+  );
 }

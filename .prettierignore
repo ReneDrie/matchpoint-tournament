@@ -6,3 +6,6 @@ backend/public/uploads
 package-lock.json
 *.sql
 .claude
+out
+release
+backend/vendor

@@ -23,7 +23,8 @@ const eslintConfig = defineConfig([
     // Default ignores of eslint-config-next:
     ".next/**",
     "out/**",
-    "build/**",
+    "release/**",
+    "backend/vendor/**",
     "backend/public/uploads/**",
     "next-env.d.ts",
   ]),

@@ -1,0 +1,17 @@
+# Rehearsal only. Loaded by the .env loader, exactly as on TransIP (no container environment).
+APP_ENV=testing
+PUBLIC_APP_URL=http://localhost:18088/tournament
+API_BASE_URL=http://localhost:18088/tournament/api
+UPLOADS_BASE_URL=http://localhost:18088/tournament/api/uploads
+APP_BASE_PATH=/tournament
+COOKIE_PATH=/tournament
+DB_HOST=database
+DB_PORT=3306
+DB_DATABASE=matchpoint_rehearsal
+DB_USERNAME=matchpoint_rehearsal
+DB_PASSWORD=matchpoint_rehearsal
+MOLLIE_API_KEY=test_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+MOLLIE_FAKE=true
+MOLLIE_FAKE_GET_STATUS=paid
+BREVO_API_KEY=
+MAIL_OUTBOX_PATH=/tmp/matchpoint-mail-outbox.jsonl

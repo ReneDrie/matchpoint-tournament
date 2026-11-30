@@ -1,6 +1,6 @@
 FROM composer:2 AS vendor
 WORKDIR /app
-COPY composer.json ./
+COPY composer.json composer.lock ./
 RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
 
 FROM php:8.3-apache
@@ -12,3 +12,4 @@ RUN apt-get update \
 COPY --from=vendor /app/vendor /var/www/html/vendor
 COPY . /var/www/html
 COPY apache.conf /etc/apache2/sites-available/000-default.conf
+COPY php.ini /usr/local/etc/php/conf.d/matchpoint.ini

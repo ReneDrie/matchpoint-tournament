@@ -10,6 +10,10 @@ import { useSchedule } from "./Schedule.hooks";
 
 type LaneEntry = { kind: "match"; value: TournamentMatch } | { kind: "item"; value: ScheduleItem };
 
+function laneTime(entry: LaneEntry) {
+  return (entry.kind === "match" ? entry.value.scheduled_at : entry.value.starts_at) ?? "";
+}
+
 function time(value: string) {
   return value.slice(11, 16);
 }
@@ -160,7 +164,7 @@ export function Schedule({ tournamentId, user }: { tournamentId: number; user: S
               ...data.items
                 .filter((item) => !item.is_tournament_wide && item.court_id === court.id)
                 .map((value) => ({ kind: "item" as const, value })),
-            ].sort((a, b) => (a.value.starts_at ?? "").localeCompare(b.value.starts_at ?? ""));
+            ].sort((a, b) => laneTime(a).localeCompare(laneTime(b)));
             return (
               <section className="schedule-lane panel" key={court.id}>
                 <header>
