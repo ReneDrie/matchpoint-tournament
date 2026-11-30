@@ -67,6 +67,8 @@ export function Players({
               <option value="payment_pending">Betaling open</option>
               <option value="cancelled">Geannuleerd</option>
               <option value="refunded">Terugbetaald</option>
+              <option value="refund_required">Terugbetaling nodig</option>
+              <option value="expired">Verlopen</option>
             </select>
             {user.role === "administrator" && (
               <>

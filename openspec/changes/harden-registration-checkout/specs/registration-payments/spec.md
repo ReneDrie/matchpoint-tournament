@@ -9,14 +9,14 @@ The system SHALL commit the seat reservation before calling Mollie, use a stable
 - **WHEN** creating the Mollie payment fails
 - **THEN** the response is 502, the reservation is released and the seat counts as free again
 
-### Requirement: Checkout restricted to reservation window
+### Requirement: iDEAL checkout
 
-The system SHALL request iDEAL as payment method and SHALL set the Mollie payment expiry no later than the end of the 15-minute reservation.
+The system SHALL request iDEAL as payment method. Mollie offers no way to limit a checkout to the 15-minute reservation, so a payment that arrives after the reservation SHALL be handled by the late-payment rule.
 
 #### Scenario: Checkout created
 
 - **WHEN** a payment is created
-- **THEN** Mollie receives `method=ideal` and an expiry at the reservation end
+- **THEN** Mollie receives `method=ideal` and an idempotency key
 
 ### Requirement: Exactly-once confirmation
 

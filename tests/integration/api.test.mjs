@@ -121,6 +121,85 @@ function linkToken(mail, parameter = "token") {
   return new URL(href).searchParams.get(parameter);
 }
 
+// ---------- registration and payment helpers (edition 1) ----------
+function setFakeMollie(control) {
+  execFileSync(
+    "docker",
+    [
+      "compose",
+      "-p",
+      project,
+      "-f",
+      composeFile,
+      "exec",
+      "-T",
+      "api-test",
+      "sh",
+      "-c",
+      "cat > /tmp/matchpoint-fake-mollie.json",
+    ],
+    { cwd: new URL("../..", import.meta.url), input: JSON.stringify(control), stdio: ["pipe", "ignore", "ignore"] },
+  );
+}
+
+function fakeMollieCalls() {
+  let output = "";
+  try {
+    output = compose("exec", "-T", "api-test", "cat", "/tmp/matchpoint-fake-mollie.jsonl");
+  } catch {
+    return [];
+  }
+  return output
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+function registrationBody(email, overrides = {}) {
+  return {
+    name: "Checkout Player",
+    email,
+    phone: "+31612345678",
+    date_of_birth: "1990-01-01",
+    knltb_number: "12345678",
+    entrance_song_query: "Queen - We Will Rock You",
+    accept_privacy: true,
+    accept_terms: true,
+    ...overrides,
+  };
+}
+
+function register(email, overrides) {
+  return request("/api/registrations", { method: "POST", json: registrationBody(email, overrides) });
+}
+
+function checkoutParts(checkoutUrl) {
+  const url = new URL(checkoutUrl);
+  return {
+    paymentId: url.searchParams.get("payment_id"),
+    statusToken: new URL(url.searchParams.get("redirect_url")).searchParams.get("token"),
+  };
+}
+
+/** Fills edition 1 with confirmed players until exactly `leaveFree` public seats remain. */
+async function fillEditionOne(leaveFree) {
+  const { payload } = await request("/api/public/tournament");
+  const toAdd = payload.tournament.public_spots_available - leaveFree;
+  assert.ok(toAdd >= 0, `nog maar ${payload.tournament.public_spots_available} plekken vrij`);
+  if (toAdd > 0) {
+    sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
+      WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ${toAdd})
+      SELECT 1, CONCAT('Seat Filler ', n), CONCAT('seat-filler', n, '@matchpoint.test'), '+31600000000', '1990-01-01', NOW(), '12345678', 'x', 'confirmed', 'v', NOW(), 'v', NOW() FROM seq`);
+  }
+  const after = await request("/api/public/tournament");
+  assert.equal(after.payload.tournament.public_spots_available, leaveFree);
+}
+
+function emptyEditionOne() {
+  sql("DELETE FROM players WHERE email LIKE 'seat-filler%@matchpoint.test'");
+}
+
 // ---------- bracket helpers (edition 2, isolated from the registration tests on edition 1) ----------
 const BRACKET = 2;
 
@@ -402,9 +481,10 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       );
       assert.equal((await request(`/api/players/me?token=${token}`)).response.status, 410);
 
-      // A newer abandoned checkout for the same email must not win over the confirmed registration.
+      // A newer lapsed checkout for the same email (now stored as expired; a second pending row is
+      // impossible) must not win over the confirmed registration.
       sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
-        SELECT tournament_id, 'Abandoned Checkout', email, phone, date_of_birth, NOW(), knltb_number, entrance_song_query, 'payment_pending', privacy_version, NOW(), terms_version, NOW()
+        SELECT tournament_id, 'Abandoned Checkout', email, phone, date_of_birth, NOW(), knltb_number, entrance_song_query, 'expired', privacy_version, NOW(), terms_version, NOW()
         FROM players WHERE email = '${email}' AND registration_status = 'confirmed'`);
       const duplicate = await request("/api/players/access-link", { method: "POST", json: { email } });
       assert.equal(duplicate.response.status, 202);
@@ -621,6 +701,262 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       assert.equal(baselined.status, 0, baselined.output);
       assert.equal(php("api-test", "php", "bin/schema-diff.php", "matchpoint_test", "matchpoint_migrated").status, 0);
     });
+
+    await t.test("checkout: the deadline is enforced and a confirmed email cannot register twice", async () => {
+      sql("DELETE FROM rate_limits");
+      setFakeMollie({});
+      const deadline = sql("SELECT registration_deadline_at FROM tournaments WHERE id = 1");
+      sql("UPDATE tournaments SET registration_deadline_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE id = 1");
+      try {
+        const late = await register("too-late@matchpoint.test");
+        assert.equal(late.response.status, 409, JSON.stringify(late.payload));
+        assert.equal(sql("SELECT COUNT(*) FROM players WHERE email = 'too-late@matchpoint.test'"), "0");
+      } finally {
+        sql(`UPDATE tournaments SET registration_deadline_at = '${deadline}' WHERE id = 1`);
+      }
+      const again = await register("integration-player@matchpoint.test");
+      assert.equal(again.response.status, 409);
+      assert.equal(again.payload.already_registered, true);
+    });
+
+    await t.test("checkout: a repeat submit returns the same checkout and creates one payment", async () => {
+      sql("DELETE FROM rate_limits");
+      const email = "double-submit@matchpoint.test";
+      const first = await register(email);
+      assert.equal(first.response.status, 201, JSON.stringify(first.payload));
+      const second = await register(email);
+      assert.equal(second.response.status, 200, JSON.stringify(second.payload));
+      assert.equal(second.payload.checkout_url, first.payload.checkout_url);
+      assert.equal(sql(`SELECT COUNT(*) FROM players WHERE email = '${email}'`), "1");
+      assert.equal(
+        sql(`SELECT COUNT(*) FROM payments py JOIN players p ON p.id = py.player_id WHERE p.email = '${email}'`),
+        "1",
+      );
+
+      const create = fakeMollieCalls().filter(
+        (call) =>
+          call.operation === "create" &&
+          call.parameters.metadata.player_id === Number(sql(`SELECT id FROM players WHERE email = '${email}'`)),
+      );
+      assert.equal(create.length, 1);
+      assert.equal(create[0].parameters.method, "ideal");
+      assert.match(create[0].idempotency_key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+      // Two submits at the same moment: still one player and one payment, and never a 500.
+      sql("DELETE FROM rate_limits");
+      const parallel = await Promise.all([register("parallel@matchpoint.test"), register("parallel@matchpoint.test")]);
+      for (const result of parallel)
+        assert.ok([200, 201, 409].includes(result.response.status), JSON.stringify(result.payload));
+      assert.equal(sql("SELECT COUNT(*) FROM players WHERE email = 'parallel@matchpoint.test'"), "1");
+    });
+
+    await t.test("checkout: five requests for the last seat give exactly one checkout", async () => {
+      sql("DELETE FROM rate_limits");
+      await fillEditionOne(1);
+      try {
+        const results = await Promise.all([1, 2, 3, 4, 5].map((n) => register(`last-seat-${n}@matchpoint.test`)));
+        const statuses = results.map((result) => result.response.status).sort();
+        assert.deepEqual(statuses, [201, 409, 409, 409, 409], JSON.stringify(results.map((result) => result.payload)));
+        assert.equal(
+          sql(
+            "SELECT COUNT(*) FROM players WHERE email LIKE 'last-seat-%' AND registration_status = 'payment_pending'",
+          ),
+          "1",
+        );
+      } finally {
+        sql("UPDATE players SET registration_status = 'expired' WHERE email LIKE 'last-seat-%'");
+        emptyEditionOne();
+      }
+    });
+
+    await t.test("checkout: a Mollie failure releases the seat with a 502", async () => {
+      sql("DELETE FROM rate_limits");
+      const before = (await request("/api/public/tournament")).payload.tournament.public_spots_available;
+      setFakeMollie({ fail_create: true });
+      try {
+        const failed = await register("mollie-down@matchpoint.test");
+        assert.equal(failed.response.status, 502, JSON.stringify(failed.payload));
+      } finally {
+        setFakeMollie({});
+      }
+      assert.equal(
+        sql("SELECT registration_status FROM players WHERE email = 'mollie-down@matchpoint.test'"),
+        "expired",
+      );
+      assert.equal((await request("/api/public/tournament")).payload.tournament.public_spots_available, before);
+      const retry = await register("mollie-down@matchpoint.test");
+      assert.equal(retry.response.status, 201, JSON.stringify(retry.payload));
+    });
+
+    await t.test("checkout: a webhook and a status poll confirm a payment exactly once", async () => {
+      sql("DELETE FROM rate_limits");
+      const email = "race-paid@matchpoint.test";
+      const created = await register(email);
+      assert.equal(created.response.status, 201);
+      const { paymentId, statusToken } = checkoutParts(created.payload.checkout_url);
+      setFakeMollie({ get_status: "paid" });
+      const [webhook, status] = await Promise.all([
+        request("/api/payments/mollie-webhook", { method: "POST", form: { id: paymentId } }),
+        request(`/api/payments/status?token=${statusToken}`),
+      ]);
+      assert.equal(webhook.response.status, 200);
+      assert.equal(status.response.status, 200);
+      await request("/api/payments/mollie-webhook", { method: "POST", form: { id: paymentId } });
+
+      assert.equal(sql(`SELECT registration_status FROM players WHERE email = '${email}'`), "confirmed");
+      assert.equal(
+        sql(
+          `SELECT COUNT(*) FROM email_messages WHERE recipient_email = '${email}' AND message_type = 'payment_confirmation'`,
+        ),
+        "1",
+      );
+      const paymentRow = sql(
+        `SELECT py.id FROM payments py JOIN players p ON p.id = py.player_id WHERE p.email = '${email}'`,
+      );
+      assert.equal(
+        sql(`SELECT COUNT(*) FROM audit_log WHERE action = 'payment.paid' AND entity_id = ${paymentRow}`),
+        "1",
+      );
+      const link = linkToken(lastMail("payment_confirmation", email));
+      assert.equal((await request(`/api/players/me?token=${link}`)).response.status, 200);
+      const final = await request(`/api/payments/status?token=${statusToken}`);
+      assert.equal(final.payload.payment.registration_status, "confirmed");
+    });
+
+    await t.test("checkout: the status endpoint asks Mollie at most once per 30 seconds", async () => {
+      sql("DELETE FROM rate_limits");
+      const created = await register("slow-payer@matchpoint.test");
+      const { paymentId, statusToken } = checkoutParts(created.payload.checkout_url);
+      setFakeMollie({ get_status: "open" });
+      const before = fakeMollieCalls().filter((call) => call.operation === "get" && call.id === paymentId).length;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const status = await request(`/api/payments/status?token=${statusToken}`);
+        assert.equal(status.response.status, 200);
+        assert.equal(status.payload.payment.status, "open");
+      }
+      const after = fakeMollieCalls().filter((call) => call.operation === "get" && call.id === paymentId).length;
+      assert.ok(after - before <= 1, `${after - before} Mollie-aanroepen`);
+
+      const unknown = await request("/api/payments/mollie-webhook", {
+        method: "POST",
+        form: { id: "tr_unknown_payment" },
+      });
+      assert.equal(unknown.response.status, 200);
+      assert.equal(fakeMollieCalls().filter((call) => call.id === "tr_unknown_payment").length, 0);
+    });
+
+    await t.test(
+      "checkout: abandoned checkouts expire, late payments need a refund when the edition is full",
+      async () => {
+        sql("DELETE FROM rate_limits");
+        const abandoned = await register("abandoned@matchpoint.test");
+        const late = await register("late-payer@matchpoint.test");
+        const lucky = await register("late-lucky@matchpoint.test");
+        sql(
+          "UPDATE players SET payment_reservation_expires_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE email IN ('abandoned@matchpoint.test','late-payer@matchpoint.test','late-lucky@matchpoint.test')",
+        );
+
+        setFakeMollie({ get_status: "expired" });
+        await request("/api/payments/mollie-webhook", {
+          method: "POST",
+          form: { id: checkoutParts(abandoned.payload.checkout_url).paymentId },
+        });
+        assert.equal(
+          sql("SELECT registration_status FROM players WHERE email = 'abandoned@matchpoint.test'"),
+          "expired",
+        );
+        setFakeMollie({});
+        assert.equal((await register("abandoned@matchpoint.test")).response.status, 201);
+
+        // A seat is still free: the late payment is confirmed.
+        setFakeMollie({ get_status: "paid" });
+        await request("/api/payments/mollie-webhook", {
+          method: "POST",
+          form: { id: checkoutParts(lucky.payload.checkout_url).paymentId },
+        });
+        assert.equal(
+          sql("SELECT registration_status FROM players WHERE email = 'late-lucky@matchpoint.test'"),
+          "confirmed",
+        );
+
+        // Edition full: the late payment is not confirmed and needs a refund.
+        await fillEditionOne(0);
+        try {
+          await request("/api/payments/mollie-webhook", {
+            method: "POST",
+            form: { id: checkoutParts(late.payload.checkout_url).paymentId },
+          });
+          assert.equal(
+            sql("SELECT registration_status FROM players WHERE email = 'late-payer@matchpoint.test'"),
+            "refund_required",
+          );
+          assert.equal(
+            sql("SELECT COUNT(*) FROM email_messages WHERE message_type = 'refund_required_notice'") !== "0",
+            true,
+          );
+          const admin = await login(adminCredentials);
+          const players = await request("/api/admin/players", { cookie: admin.cookie });
+          const flagged = players.payload.players.filter((player) => player.registration_status === "refund_required");
+          assert.deepEqual(
+            flagged.map((player) => player.email),
+            ["late-payer@matchpoint.test"],
+          );
+        } finally {
+          emptyEditionOne();
+          setFakeMollie({});
+        }
+      },
+    );
+
+    await t.test(
+      "checkout: overlong input, a Spotify outage and parallel waitlist joins never cause a 500",
+      async () => {
+        sql("DELETE FROM rate_limits");
+        const song = await register("long-song@matchpoint.test", { entrance_song_query: "x".repeat(2000) });
+        assert.equal(song.response.status, 422);
+        assert.equal(song.payload.field, "entrance_song_query");
+        const longName = await request("/api/waitlist", {
+          method: "POST",
+          json: { name: "n".repeat(300), email: "w@matchpoint.test" },
+        });
+        assert.equal(longName.response.status, 422);
+        const selfService = await request("/api/players/me", {
+          method: "PATCH",
+          json: {
+            token: "a".repeat(64),
+            name: "n".repeat(300),
+            phone: "1",
+            date_of_birth: "1990-01-01",
+            entrance_song_query: "x",
+          },
+        });
+        assert.equal(selfService.response.status, 422);
+
+        const spotify = await request("/api/spotify/search?q=queen");
+        assert.equal(spotify.response.status, 503, JSON.stringify(spotify.payload));
+
+        await fillEditionOne(0);
+        try {
+          const joins = await Promise.all(
+            [
+              "parallel-wait-1@matchpoint.test",
+              "parallel-wait-2@matchpoint.test",
+              "parallel-wait-3@matchpoint.test",
+            ].map((email) => request("/api/waitlist", { method: "POST", json: { name: "Parallel Wachter", email } })),
+          );
+          for (const join of joins) assert.equal(join.response.status, 202, JSON.stringify(join.payload));
+          const positions = sql(
+            "SELECT position FROM waitlist_entries WHERE email LIKE 'parallel-wait-%' ORDER BY position",
+          )
+            .split("\n")
+            .map(Number);
+          assert.equal(positions.length, 3);
+          assert.equal(positions[2] - positions[0], 2);
+        } finally {
+          emptyEditionOne();
+        }
+      },
+    );
 
     await t.test("bracket: publishes, advances byes and winners", async () => {
       sql("DELETE FROM rate_limits");

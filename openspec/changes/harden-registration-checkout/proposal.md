@@ -19,7 +19,7 @@ This is OPTIMIZATION_BACKLOG P0 #1, plus defects found in the 2026-11-27 audit.
 - Enforce the registration deadline on POST.
 - Reserve seats atomically: lock the tournament row and count inside one short transaction.
 - Allow one active registration (pending or confirmed) per email per edition. A retry returns the existing checkout.
-- Commit the reservation first (`payment_creation_pending`), then call Mollie with an idempotency key, `method=ideal` and `expiresAt` = reservation end. Add a recovery path for provider errors.
+- Commit the reservation first (`payment_creation_pending`), then call Mollie with an idempotency key and `method=ideal`. Mollie has no request field for an expiry time, so payments after the reservation are handled by the late-payment rule below. Add a recovery path for provider errors.
 - Reconcile under a row lock so a payment is confirmed exactly once.
 - Late payments after the seat was released are confirmed only if a seat is free. Otherwise they are flagged for staff refund.
 - Abandoned checkouts become `expired` once the reservation lapses and Mollie reports expired/canceled/failed.
@@ -37,7 +37,7 @@ None.
 ### Modified Capabilities
 
 - `player-registration`: deadline enforcement, atomic capacity, one registration per email.
-- `registration-payments`: payment creation outside the transaction, method/expiry, exactly-once confirmation, late-payment handling, expiry of abandoned checkouts, cheaper status polling.
+- `registration-payments`: payment creation outside the transaction, iDEAL method, exactly-once confirmation, late-payment handling, expiry of abandoned checkouts, cheaper status polling.
 - `waitlist`: simultaneous joins never fail.
 
 ## Impact

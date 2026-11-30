@@ -57,7 +57,14 @@ export function useRegistrationForm() {
         body: JSON.stringify({ ...form, invitation_token: invitationToken || undefined }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Inschrijven is niet gelukt.");
+      if (!response.ok) {
+        throw new Error(
+          result.already_registered
+            ? `${result.error} Dat kan via “Mijn inschrijving”.`
+            : (result.error ?? "Inschrijven is niet gelukt."),
+        );
+      }
+      // A repeat submit during an open checkout returns the same checkout (200 instead of 201).
       window.location.assign(result.checkout_url);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Inschrijven is niet gelukt.");

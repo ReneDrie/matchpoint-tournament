@@ -18,6 +18,7 @@ final class Mail
         'broadcast',
         'staff_invitation',
         'staff_password_reset',
+        'refund_required_notice',
     ];
 
     public static function assertMessageType(string $messageType): void

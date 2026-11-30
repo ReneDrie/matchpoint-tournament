@@ -93,7 +93,8 @@ function spotifyRequest(string $url, array $options = []): array
     $handle = curl_init($url);
     $curlOptions = [
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 8,
+        CURLOPT_TIMEOUT => 5,
+        CURLOPT_CONNECTTIMEOUT => 3,
         CURLOPT_HTTPHEADER => $options['headers'] ?? [],
     ];
     if (!empty($options['post'])) {
@@ -111,6 +112,13 @@ function spotifyRequest(string $url, array $options = []): array
     $decoded = json_decode($body, true);
     if (!is_array($decoded)) throw new RuntimeException('Spotify gaf een ongeldig antwoord.');
     return $decoded;
+}
+
+/** Spotify base URL; only overridable in tests, to simulate an outage. */
+function spotifyUrl(string $variable, string $default): string
+{
+    $override = getenv('APP_ENV') === 'testing' ? trim((string)getenv($variable)) : '';
+    return rtrim($override !== '' ? $override : $default, '/');
 }
 
 function validSpotifyTrackUrl(mixed $value): ?string
@@ -529,22 +537,133 @@ function sendTransactionalEmail(PDO $db, ?int $tournamentId, ?int $userId, strin
     return $status;
 }
 
-function reconcileMolliePayment(PDO $db, object $payment, array $stored): void
+/**
+ * Applies Mollie's state to one stored payment. Runs under a lock on the payment row, so a webhook
+ * and a status poll arriving together confirm the player, send the email and write the audit entry
+ * exactly once. Emails go out after the commit.
+ *
+ * @return string|null what changed: 'confirmed', 'refund_required', 'expired' or null
+ */
+function reconcileMolliePayment(PDO $db, object $payment, int $paymentRowId): ?string
 {
-    $wasPaid = $stored['status'] === 'paid';
     $db->beginTransaction();
-    $db->prepare("UPDATE payments SET status = ?, paid_at = IF(? = 'paid', COALESCE(paid_at, NOW()), paid_at), updated_at = NOW() WHERE id = ?")
+    $statement = $db->prepare(
+        'SELECT py.id, py.player_id, py.status, py.provider_payment_id, p.registration_status, p.tournament_id, p.name AS player_name, p.email,
+                p.payment_reservation_expires_at IS NOT NULL AND p.payment_reservation_expires_at > NOW() AS reservation_active,
+                t.name AS tournament_name, t.capacity
+         FROM payments py JOIN players p ON p.id = py.player_id JOIN tournaments t ON t.id = p.tournament_id
+         WHERE py.id = ? FOR UPDATE'
+    );
+    $statement->execute([$paymentRowId]);
+    $stored = $statement->fetch();
+    if (!$stored) {
+        $db->rollBack();
+        return null;
+    }
+    $wasPaid = $stored['status'] === 'paid';
+    $db->prepare("UPDATE payments SET status = ?, paid_at = IF(? = 'paid', COALESCE(paid_at, NOW()), paid_at), last_checked_at = NOW() WHERE id = ?")
         ->execute([$payment->status, $payment->status, (int)$stored['id']]);
-    if ($payment->isPaid() && !$wasPaid) {
-        $db->prepare("UPDATE players SET registration_status = 'confirmed', payment_reservation_expires_at = NULL WHERE id = ?")->execute([(int)$stored['player_id']]);
-        $manageToken = Auth::issuePlayerToken($db, (int)$stored['player_id']);
+    $playerId = (int)$stored['player_id'];
+    $tournamentId = (int)$stored['tournament_id'];
+    $outcome = null;
+
+    if ($payment->status === 'paid' && !$wasPaid && $stored['registration_status'] !== 'confirmed') {
+        $onTime = $stored['registration_status'] === 'payment_pending' && (bool)$stored['reservation_active'];
+        $seatFree = $onTime;
+        if (!$onTime && in_array($stored['registration_status'], ['payment_pending', 'expired'], true)) {
+            // Paid after the reservation lapsed: confirm only if a public seat is still free.
+            $db->prepare('SELECT id FROM tournaments WHERE id = ? FOR UPDATE')->execute([$tournamentId]);
+            $occupied = occupiedRegistrationSpots($db, $tournamentId) + reservedSponsorSpots($db, $tournamentId);
+            $seatFree = $occupied < (int)$stored['capacity'];
+        }
+        if ($seatFree) {
+            $db->prepare("UPDATE players SET registration_status = 'confirmed', payment_reservation_expires_at = NULL WHERE id = ?")->execute([$playerId]);
+            Audit::record($db, 'payment.paid', 'payment', (int)$stored['id'], null, $tournamentId, ['provider_payment_id' => $payment->id, 'late' => !$onTime]);
+            $outcome = 'confirmed';
+        } else {
+            $db->prepare("UPDATE players SET registration_status = 'refund_required', payment_reservation_expires_at = NULL WHERE id = ?")->execute([$playerId]);
+            Audit::record($db, 'payment.refund_required', 'payment', (int)$stored['id'], null, $tournamentId, [
+                'provider_payment_id' => $payment->id,
+                'previous_status' => $stored['registration_status'],
+            ]);
+            $outcome = 'refund_required';
+        }
+    } elseif (in_array($payment->status, ['expired', 'canceled', 'failed'], true)
+        && $stored['registration_status'] === 'payment_pending' && !(bool)$stored['reservation_active']) {
+        $db->prepare("UPDATE players SET registration_status = 'expired', payment_reservation_expires_at = NULL WHERE id = ?")->execute([$playerId]);
+        Audit::record($db, 'registration.expired', 'player', $playerId, null, $tournamentId, ['payment_status' => $payment->status]);
+        $outcome = 'expired';
+    }
+    $db->commit();
+
+    if ($outcome === 'confirmed') {
+        $manageToken = Auth::issuePlayerToken($db, $playerId);
         $manageUrl = Urls::frontend('/mijn-inschrijving?token=' . $manageToken);
         $subject = 'Je inschrijving voor ' . $stored['tournament_name'] . ' is bevestigd';
         $html = '<h1>Je bent ingeschreven</h1><p>Hallo ' . htmlspecialchars($stored['player_name']) . ', je betaling is ontvangen en je inschrijving voor ' . htmlspecialchars($stored['tournament_name']) . ' is bevestigd.</p><p><a href="' . htmlspecialchars($manageUrl) . '">Bekijk of wijzig je inschrijving</a></p><p>Deze persoonlijke link is eenmalig te gebruiken en 30 minuten geldig.</p>';
-        sendTransactionalEmail($db, (int)$stored['tournament_id'], null, 'payment_confirmation', $stored['email'], $subject, $html, ['payment_id' => (int)$stored['id'], 'player_id' => (int)$stored['player_id']]);
-        Audit::record($db, 'payment.paid', 'payment', (int)$stored['id'], null, (int)$stored['tournament_id'], ['provider_payment_id' => $payment->id]);
+        sendTransactionalEmail($db, $tournamentId, null, 'payment_confirmation', $stored['email'], $subject, $html, ['payment_id' => (int)$stored['id'], 'player_id' => $playerId]);
+    } elseif ($outcome === 'refund_required') {
+        $administrators = $db->query("SELECT email FROM users WHERE role = 'administrator' AND is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
+        $subject = 'Terugbetaling nodig: betaling na verlopen reservering';
+        $html = '<h1>Terugbetaling nodig</h1><p>' . htmlspecialchars($stored['player_name']) . ' heeft voor ' . htmlspecialchars($stored['tournament_name'])
+            . ' betaald nadat de reservering was verlopen, terwijl het toernooi vol was. De inschrijving staat op “Terugbetaling nodig” in het deelnemersoverzicht.</p>'
+            . '<p>Mollie-betaling: ' . htmlspecialchars((string)$payment->id) . '</p>';
+        foreach ($administrators as $email) {
+            sendTransactionalEmail($db, $tournamentId, null, 'refund_required_notice', (string)$email, $subject, $html, ['payment_id' => (int)$stored['id'], 'player_id' => $playerId]);
+        }
     }
-    $db->commit();
+    return $outcome;
+}
+
+/** Random UUID v4, as Mollie recommends for idempotency keys. */
+function uuid4(): string
+{
+    $bytes = random_bytes(16);
+    $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
+    $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
+    return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+}
+
+/** Maximum lengths of public form fields; longer input is a 422, never a database error. */
+const PUBLIC_FIELD_LIMITS = [
+    'name' => 150,
+    'email' => 190,
+    'phone' => 40,
+    'date_of_birth' => 10,
+    'knltb_number' => 40,
+    'singles_rating' => 20,
+    'doubles_rating' => 20,
+    'entrance_song_query' => 255,
+    'entrance_song_url' => 500,
+    'invitation_token' => 64,
+    'token' => 64,
+];
+
+function assertFieldLengths(array $data, array $fields): void
+{
+    foreach ($fields as $field) {
+        if (!array_key_exists($field, $data) || $data[$field] === null) continue;
+        $value = $data[$field];
+        if (is_array($value) || is_object($value)) Http::json(['error' => "{$field} is ongeldig.", 'field' => $field], 422);
+        $limit = PUBLIC_FIELD_LIMITS[$field];
+        if (mb_strlen(trim((string)$value)) > $limit) Http::json(['error' => "{$field} mag maximaal {$limit} tekens bevatten.", 'field' => $field], 422);
+    }
+}
+
+/** The newest payment of an active registration for this email in this edition, if any. */
+function activeRegistration(PDO $db, int $tournamentId, string $email): ?array
+{
+    $statement = $db->prepare(
+        "SELECT p.id AS player_id, p.registration_status,
+                p.payment_reservation_expires_at IS NOT NULL AND p.payment_reservation_expires_at > NOW() AS reservation_active,
+                py.id AS payment_id, py.status AS payment_status, py.provider_payment_id, py.checkout_url
+         FROM players p
+         LEFT JOIN payments py ON py.id = (SELECT MAX(id) FROM payments WHERE player_id = p.id)
+         WHERE p.tournament_id = ? AND p.email = ? AND p.registration_status IN ('payment_pending','confirmed') LIMIT 1"
+    );
+    $statement->execute([$tournamentId, $email]);
+    $row = $statement->fetch();
+    return $row ?: null;
 }
 
 function presentationSlidesPayload(PDO $db, int $tournamentId, bool $activeOnly = false): array
@@ -623,16 +742,26 @@ try {
         $clientId = trim((string)getenv('SPOTIFY_CLIENT_ID'));
         $clientSecret = trim((string)getenv('SPOTIFY_CLIENT_SECRET'));
         if ($clientId === '' || $clientSecret === '') Http::json(['error' => 'Spotify zoeken is nog niet geconfigureerd.'], 503);
-        $token = spotifyRequest('https://accounts.spotify.com/api/token', [
-            'post' => true,
-            'headers' => ['Authorization: Basic ' . base64_encode($clientId . ':' . $clientSecret), 'Content-Type: application/x-www-form-urlencoded'],
-            'body' => 'grant_type=client_credentials',
-        ]);
-        $accessToken = (string)($token['access_token'] ?? '');
-        if ($accessToken === '') throw new RuntimeException('Spotify gaf geen toegangstoken terug.');
-        $result = spotifyRequest('https://api.spotify.com/v1/search?' . http_build_query(['q' => $query, 'type' => 'track', 'limit' => 5, 'market' => 'NL']), [
-            'headers' => ['Authorization: Bearer ' . $accessToken],
-        ]);
+        try {
+            $token = spotifyRequest(spotifyUrl('SPOTIFY_ACCOUNTS_URL', 'https://accounts.spotify.com') . '/api/token', [
+                'post' => true,
+                'headers' => ['Authorization: Basic ' . base64_encode($clientId . ':' . $clientSecret), 'Content-Type: application/x-www-form-urlencoded'],
+                'body' => 'grant_type=client_credentials',
+            ]);
+        } catch (RuntimeException $exception) {
+            error_log('Spotify token failed: ' . $exception->getMessage());
+            Http::json(['error' => 'Spotify is even niet bereikbaar. Vul je opkomstnummer zelf in.'], 503);
+        }
+        try {
+            $accessToken = (string)($token['access_token'] ?? '');
+            if ($accessToken === '') throw new RuntimeException('Spotify gaf geen toegangstoken terug.');
+            $result = spotifyRequest(spotifyUrl('SPOTIFY_API_URL', 'https://api.spotify.com') . '/v1/search?' . http_build_query(['q' => $query, 'type' => 'track', 'limit' => 5, 'market' => 'NL']), [
+                'headers' => ['Authorization: Bearer ' . $accessToken],
+            ]);
+        } catch (RuntimeException $exception) {
+            error_log('Spotify search failed: ' . $exception->getMessage());
+            Http::json(['error' => 'Spotify is even niet bereikbaar. Vul je opkomstnummer zelf in.'], 503);
+        }
         $tracks = array_map(static fn(array $track): array => [
             'id' => (string)$track['id'],
             'title' => (string)$track['name'],
@@ -1643,7 +1772,7 @@ try {
         $birthDate = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$data['date_of_birth']);
         $startDate = new DateTimeImmutable($edition['starts_at'], new DateTimeZone($edition['timezone']));
         if (!$birthDate || $birthDate->modify('+18 years') > $startDate) Http::json(['error' => 'De speler moet op de toernooidatum minimaal 18 jaar zijn.'], 422);
-        $duplicate = $db->prepare("SELECT id FROM players WHERE tournament_id = ? AND email = ? AND registration_status NOT IN ('cancelled','refunded') LIMIT 1");
+        $duplicate = $db->prepare("SELECT id FROM players WHERE tournament_id = ? AND email = ? AND registration_status IN ('payment_pending','confirmed') LIMIT 1");
         $duplicate->execute([$tournamentId, $email]);
         if ($duplicate->fetch()) Http::json(['error' => 'Er bestaat al een actieve deelnemer met dit e-mailadres.'], 409);
         $count = $db->prepare("SELECT COUNT(*) FROM players WHERE tournament_id = ? AND registration_status = 'confirmed'");
@@ -1707,7 +1836,7 @@ try {
             Http::json(['error' => 'Vul een KNLTB bondsnummer in, of zowel enkel- als dubbelsterkte.'], 422);
         }
         $status = (string)($data['registration_status'] ?? 'confirmed');
-        if (!in_array($status, ['payment_pending', 'confirmed', 'cancelled', 'refunded'], true)) Http::json(['error' => 'Ongeldige deelnemersstatus.'], 422);
+        if (!in_array($status, ['payment_pending', 'confirmed', 'cancelled', 'refunded', 'expired', 'refund_required'], true)) Http::json(['error' => 'Ongeldige deelnemersstatus.'], 422);
         $current = $db->prepare('SELECT tournament_id, registration_status FROM players WHERE id = ? LIMIT 1');
         $current->execute([$playerId]);
         $existing = $current->fetch();
@@ -1719,9 +1848,11 @@ try {
         $birthDate = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$data['date_of_birth']);
         $startDate = new DateTimeImmutable($tournament['starts_at'], new DateTimeZone($tournament['timezone']));
         if (!$birthDate || $birthDate->modify('+18 years') > $startDate) Http::json(['error' => 'De speler moet op de toernooidatum minimaal 18 jaar zijn.'], 422);
-        $duplicate = $db->prepare("SELECT id FROM players WHERE tournament_id = ? AND email = ? AND id <> ? AND registration_status NOT IN ('cancelled','refunded') LIMIT 1");
-        $duplicate->execute([$tournamentId, $email, $playerId]);
-        if ($duplicate->fetch()) Http::json(['error' => 'Er bestaat al een actieve deelnemer met dit e-mailadres.'], 409);
+        if (in_array($status, ['payment_pending', 'confirmed'], true)) {
+            $duplicate = $db->prepare("SELECT id FROM players WHERE tournament_id = ? AND email = ? AND id <> ? AND registration_status IN ('payment_pending','confirmed') LIMIT 1");
+            $duplicate->execute([$tournamentId, $email, $playerId]);
+            if ($duplicate->fetch()) Http::json(['error' => 'Er bestaat al een actieve deelnemer met dit e-mailadres.'], 409);
+        }
         $sponsorId = !empty($data['sponsor_id']) ? (int)$data['sponsor_id'] : null;
         if ($sponsorId !== null) {
             assertSponsorPlayerCapacity($db, $sponsorId, $tournamentId, $playerId);
@@ -2141,6 +2272,7 @@ try {
     if ($method === 'POST' && $path === '/api/players/access-link') {
         RateLimiter::check($db, 'player-access-link', Http::ip(), 5, 30);
         $data = Http::input();
+        assertFieldLengths($data, ['email']);
         $email = strtolower(trim((string)($data['email'] ?? '')));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul een geldig e-mailadres in.'], 422);
         // Known and unknown addresses must be indistinguishable: any failure is logged, never returned.
@@ -2176,6 +2308,7 @@ try {
 
     if ($method === 'PATCH' && $path === '/api/players/me') {
         $data = Http::input();
+        assertFieldLengths($data, ['token', 'name', 'phone', 'date_of_birth', 'knltb_number', 'singles_rating', 'doubles_rating', 'entrance_song_query']);
         $token = (string)($data['token'] ?? '');
         if (strlen($token) !== 64) Http::json(['error' => 'Deze link is ongeldig.'], 422);
         foreach (['name', 'phone', 'date_of_birth', 'entrance_song_query'] as $field) {
@@ -2213,6 +2346,7 @@ try {
         RateLimiter::check($db, 'waitlist', Http::ip(), 8, 30);
         $data = Http::input();
         if (!empty($data['website'])) Http::json(['received' => true], 202);
+        assertFieldLengths($data, ['name', 'email']);
         $name = trim((string)($data['name'] ?? ''));
         $email = strtolower(trim((string)($data['email'] ?? '')));
         if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul je naam en een geldig e-mailadres in.'], 422);
@@ -2223,10 +2357,16 @@ try {
         $occupied = occupiedRegistrationSpots($db, (int)$tournament['id']);
         $reserved = reservedSponsorSpots($db, (int)$tournament['id']);
         if ($occupied + $reserved < (int)$tournament['capacity']) Http::json(['error' => 'Er is momenteel nog een publieke plek beschikbaar. Je kunt je direct inschrijven.'], 409);
+        // Positions are handed out under a lock on the edition, so simultaneous joins get distinct positions.
+        $db->beginTransaction();
+        $db->prepare('SELECT id FROM tournaments WHERE id = ? FOR UPDATE')->execute([(int)$tournament['id']]);
         $existing = $db->prepare('SELECT id, status, position FROM waitlist_entries WHERE tournament_id = ? AND email = ? LIMIT 1');
         $existing->execute([(int)$tournament['id'], $email]);
         $entry = $existing->fetch();
-        if ($entry && !in_array($entry['status'], ['removed', 'expired'], true)) Http::json(['joined' => true], 202);
+        if ($entry && !in_array($entry['status'], ['removed', 'expired'], true)) {
+            $db->rollBack();
+            Http::json(['joined' => true], 202);
+        }
         $position = (int)$db->query('SELECT COALESCE(MAX(position), 0) + 1 FROM waitlist_entries WHERE tournament_id = ' . (int)$tournament['id'])->fetchColumn();
         if ($entry) {
             $db->prepare("UPDATE waitlist_entries SET name = ?, status = 'waiting', position = ?, invitation_token_hash = NULL, invited_at = NULL, invitation_expires_at = NULL WHERE id = ?")
@@ -2237,6 +2377,7 @@ try {
             $entryId = (int)$db->lastInsertId();
         }
         Audit::record($db, 'waitlist.joined', 'waitlist_entry', $entryId, null, (int)$tournament['id'], ['position' => $position]);
+        $db->commit();
         Http::json(['joined' => true], 202);
     }
 
@@ -2303,11 +2444,14 @@ try {
         RateLimiter::check($db, 'registration', Http::ip(), 10, 30);
         $tournament = $db->query("SELECT * FROM tournaments WHERE status = 'registration' ORDER BY starts_at LIMIT 1")->fetch();
         if (!$tournament) Http::json(['error' => 'De inschrijving is gesloten.'], 409);
+        $tournamentId = (int)$tournament['id'];
 
         foreach (['name','email','phone','date_of_birth','entrance_song_query'] as $field) {
-            if (trim((string)($data[$field] ?? '')) === '') Http::json(['error' => "{$field} is verplicht"], 422);
+            if (is_array($data[$field] ?? null) || trim((string)($data[$field] ?? '')) === '') Http::json(['error' => "{$field} is verplicht", 'field' => $field], 422);
         }
+        assertFieldLengths($data, array_keys(PUBLIC_FIELD_LIMITS));
         if (!filter_var($data['email'], FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul een geldig e-mailadres in.'], 422);
+        $email = strtolower(trim((string)$data['email']));
         $hasNoQualification = !empty($data['no_tennis_association_membership']);
         if (!$hasNoQualification && empty($data['knltb_number']) && (empty($data['singles_rating']) || empty($data['doubles_rating']))) {
             Http::json(['error' => 'Vul een KNLTB bondsnummer in, beide speelsterktes, of geef aan dat je geen lid bent van de tennisbond.'], 422);
@@ -2321,65 +2465,138 @@ try {
         $invitationToken = (string)($data['invitation_token'] ?? '');
         if ($invitationToken !== '') {
             $invited = $db->prepare("SELECT * FROM waitlist_entries WHERE tournament_id = ? AND invitation_token_hash = ? AND status = 'invited' AND invitation_expires_at > NOW() LIMIT 1");
-            $invited->execute([(int)$tournament['id'], hash('sha256', $invitationToken)]);
+            $invited->execute([$tournamentId, hash('sha256', $invitationToken)]);
             $invitation = $invited->fetch();
-            if (!$invitation || strtolower($data['email']) !== strtolower($invitation['email'])) Http::json(['error' => 'Deze wachtlijstuitnodiging is ongeldig of hoort bij een ander e-mailadres.'], 410);
+            if (!$invitation || $email !== strtolower($invitation['email'])) Http::json(['error' => 'Deze wachtlijstuitnodiging is ongeldig of hoort bij een ander e-mailadres.'], 410);
         }
-        $occupied = occupiedRegistrationSpots($db, (int)$tournament['id']);
-        $reserved = reservedSponsorSpots($db, (int)$tournament['id']);
-        if (!$invitation && $occupied + $reserved >= (int)$tournament['capacity']) Http::json(['error' => 'De publieke plekken zijn vol. Schrijf je in voor de wachtlijst.'], 409);
+        // The deadline applies to everyone except a valid waitlist invitation, which carries its own expiry.
+        $deadline = new DateTimeImmutable($tournament['registration_deadline_at'], new DateTimeZone($tournament['timezone']));
+        if (!$invitation && $deadline <= new DateTimeImmutable('now', new DateTimeZone($tournament['timezone']))) {
+            Http::json(['error' => 'De inschrijfdeadline is verstreken.'], 409);
+        }
 
-        $db->beginTransaction();
-        $statement = $db->prepare("INSERT INTO players (
-            tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, singles_rating, doubles_rating,
-            entrance_song_query, entrance_song_url, registration_status, payment_reservation_expires_at, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at
-        ) VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, 'payment_pending', DATE_ADD(NOW(), INTERVAL 15 MINUTE), ?, NOW(), ?, NOW())");
-        $statement->execute([
-            (int)$tournament['id'], trim($data['name']), strtolower(trim($data['email'])), trim($data['phone']), $birthDate->format('Y-m-d'),
-            ($data['knltb_number'] ?? '') ?: null, ($data['singles_rating'] ?? '') ?: null, ($data['doubles_rating'] ?? '') ?: null,
-            trim($data['entrance_song_query']), validSpotifyTrackUrl($data['entrance_song_url'] ?? null), $tournament['privacy_version'], $tournament['terms_version'],
-        ]);
-        $playerId = (int)$db->lastInsertId();
-        if ($invitation) $db->prepare("UPDATE waitlist_entries SET status = 'registered', invitation_token_hash = NULL WHERE id = ?")->execute([(int)$invitation['id']]);
+        // One active registration per email. A repeat submit during an open checkout gets the same checkout.
+        $existing = activeRegistration($db, $tournamentId, $email);
+        if ($existing && $existing['registration_status'] === 'payment_pending' && $existing['provider_payment_id'] && !(bool)$existing['reservation_active']) {
+            // Settle the lapsed attempt first: it may have been paid, or it can be expired.
+            reconcileMolliePayment($db, PaymentGateway::get($existing['provider_payment_id']), (int)$existing['payment_id']);
+            $existing = activeRegistration($db, $tournamentId, $email);
+        }
+        if ($existing && $existing['registration_status'] === 'confirmed') {
+            Http::json(['error' => 'Je bent al ingeschreven met dit e-mailadres. Vraag een persoonlijke link aan om je inschrijving te bekijken.', 'already_registered' => true], 409);
+        }
+        if ($existing && (bool)$existing['reservation_active']) {
+            if ($existing['checkout_url']) Http::json(['checkout_url' => $existing['checkout_url'], 'existing' => true]);
+            Http::json(['error' => 'Je inschrijving wordt nog aangemaakt. Probeer het over een paar seconden opnieuw.'], 409);
+        }
+        if ($existing) {
+            // Lapsed and not paid (or never reached Mollie): give the email free for a new attempt.
+            $db->prepare("UPDATE players SET registration_status = 'expired', payment_reservation_expires_at = NULL WHERE id = ? AND registration_status = 'payment_pending'")
+                ->execute([(int)$existing['player_id']]);
+        }
 
-        $amount = number_format(((int)$tournament['registration_price_cents']) / 100, 2, '.', '');
-        $statusToken = Auth::issuePlayerToken($db, $playerId, 'payment_retry', '+24 hours');
+        // Phase 1: reserve the seat. Counting happens under a lock on the edition, so two requests can
+        // never both take the last seat. Nothing slow (Mollie) runs while the lock is held.
+        $idempotencyKey = uuid4();
+        try {
+            $db->beginTransaction();
+            $db->prepare('SELECT id FROM tournaments WHERE id = ? FOR UPDATE')->execute([$tournamentId]);
+            $occupied = occupiedRegistrationSpots($db, $tournamentId, $invitation ? (int)$invitation['id'] : null);
+            $reserved = reservedSponsorSpots($db, $tournamentId);
+            if (!$invitation && $occupied + $reserved >= (int)$tournament['capacity']) {
+                $db->rollBack();
+                Http::json(['error' => 'De publieke plekken zijn vol. Schrijf je in voor de wachtlijst.'], 409);
+            }
+            $statement = $db->prepare("INSERT INTO players (
+                tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, singles_rating, doubles_rating,
+                entrance_song_query, entrance_song_url, registration_status, payment_reservation_expires_at, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at
+            ) VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, 'payment_pending', DATE_ADD(NOW(), INTERVAL 15 MINUTE), ?, NOW(), ?, NOW())");
+            $statement->execute([
+                $tournamentId, trim((string)$data['name']), $email, trim((string)$data['phone']), $birthDate->format('Y-m-d'),
+                trim((string)($data['knltb_number'] ?? '')) ?: null, trim((string)($data['singles_rating'] ?? '')) ?: null, trim((string)($data['doubles_rating'] ?? '')) ?: null,
+                trim((string)$data['entrance_song_query']), validSpotifyTrackUrl($data['entrance_song_url'] ?? null), $tournament['privacy_version'], $tournament['terms_version'],
+            ]);
+            $playerId = (int)$db->lastInsertId();
+            $db->prepare("INSERT INTO payments (player_id, provider, idempotency_key, amount_cents, currency, status) VALUES (?, 'mollie', ?, ?, ?, 'creating')")
+                ->execute([$playerId, $idempotencyKey, (int)$tournament['registration_price_cents'], $tournament['currency']]);
+            $paymentRowId = (int)$db->lastInsertId();
+            if ($invitation) $db->prepare("UPDATE waitlist_entries SET status = 'registered', invitation_token_hash = NULL WHERE id = ?")->execute([(int)$invitation['id']]);
+            $statusToken = Auth::issuePlayerToken($db, $playerId, 'payment_retry', '+24 hours');
+            Audit::record($db, 'registration.started', 'player', $playerId, null, $tournamentId);
+            $db->commit();
+        } catch (PDOException $exception) {
+            if ($db->inTransaction()) $db->rollBack();
+            // The unique key on active registrations: a parallel submit for this email won the race.
+            if ($exception->getCode() !== '23000') throw $exception;
+            $winner = activeRegistration($db, $tournamentId, $email);
+            if ($winner && $winner['checkout_url']) Http::json(['checkout_url' => $winner['checkout_url'], 'existing' => true]);
+            Http::json(['error' => 'Er loopt al een inschrijving voor dit e-mailadres. Probeer het over een paar seconden opnieuw.'], 409);
+        }
+
+        // Phase 2: create the Mollie payment outside any transaction.
         $paymentParameters = [
-            'amount' => ['currency' => $tournament['currency'], 'value' => $amount],
+            'amount' => ['currency' => $tournament['currency'], 'value' => number_format(((int)$tournament['registration_price_cents']) / 100, 2, '.', '')],
             'description' => "{$tournament['name']} inschrijving #{$playerId}",
             'redirectUrl' => Urls::frontend('/inschrijven/bevestiging?token=' . $statusToken),
-            'metadata' => ['player_id' => $playerId, 'tournament_id' => (int)$tournament['id']],
+            'method' => 'ideal',
+            'metadata' => ['player_id' => $playerId, 'tournament_id' => $tournamentId],
         ];
         if (getenv('APP_ENV') !== 'local') $paymentParameters['webhookUrl'] = Urls::api('/payments/mollie-webhook');
-        $payment = PaymentGateway::create($paymentParameters);
-        $db->prepare("INSERT INTO payments (player_id, provider, provider_payment_id, amount_cents, currency, status) VALUES (?, 'mollie', ?, ?, ?, ?)")
-            ->execute([$playerId, $payment->id, (int)$tournament['registration_price_cents'], $tournament['currency'], $payment->status]);
-        Audit::record($db, 'registration.started', 'player', $playerId, null, (int)$tournament['id']);
-        $db->commit();
+        try {
+            $payment = PaymentGateway::create($paymentParameters, $idempotencyKey);
+        } catch (Throwable $exception) {
+            error_log('Mollie payment creation failed: ' . $exception->getMessage());
+            // Release the seat and the email at once, and give a used waitlist invitation back.
+            $db->prepare("UPDATE payments SET status = 'failed' WHERE id = ?")->execute([$paymentRowId]);
+            $db->prepare("UPDATE players SET registration_status = 'expired', payment_reservation_expires_at = NULL WHERE id = ?")->execute([$playerId]);
+            if ($invitation) $db->prepare("UPDATE waitlist_entries SET status = 'invited', invitation_token_hash = ? WHERE id = ?")->execute([hash('sha256', $invitationToken), (int)$invitation['id']]);
+            Audit::record($db, 'registration.payment_failed', 'player', $playerId, null, $tournamentId);
+            Http::json(['error' => 'De betaling kon niet worden gestart. Je plek is vrijgegeven; probeer het zo opnieuw.'], 502);
+        }
+
+        // Phase 3: remember the payment, so a repeat submit and the webhook can find it.
+        $db->prepare('UPDATE payments SET provider_payment_id = ?, status = ?, checkout_url = ? WHERE id = ?')
+            ->execute([$payment->id, $payment->status, $payment->getCheckoutUrl(), $paymentRowId]);
         Http::json(['checkout_url' => $payment->getCheckoutUrl()], 201);
     }
 
     if ($method === 'GET' && $path === '/api/payments/status') {
         $token = (string)($_GET['token'] ?? '');
         if (strlen($token) !== 64) Http::json(['error' => 'Ongeldige betaallink.'], 422);
-        $statement = $db->prepare("SELECT py.id, py.player_id, py.provider_payment_id, py.status, py.amount_cents, py.currency, p.name AS player_name, p.email, p.registration_status, p.tournament_id, t.name AS tournament_name FROM player_access_tokens pat JOIN players p ON p.id = pat.player_id JOIN payments py ON py.player_id = p.id JOIN tournaments t ON t.id = p.tournament_id WHERE pat.token_hash = ? AND pat.purpose = 'payment_retry' AND pat.expires_at > NOW() ORDER BY py.id DESC LIMIT 1");
-        $statement->execute([hash('sha256', $token)]);
+        $lookup = $db->prepare("SELECT py.id, py.provider_payment_id, py.status FROM player_access_tokens pat JOIN payments py ON py.player_id = pat.player_id
+            WHERE pat.token_hash = ? AND pat.purpose = 'payment_retry' AND pat.expires_at > NOW() ORDER BY py.id DESC LIMIT 1");
+        $lookup->execute([hash('sha256', $token)]);
+        $found = $lookup->fetch();
+        if (!$found) Http::json(['error' => 'Deze betaallink is ongeldig of verlopen.'], 410);
+        // Answer from the stored state. Ask Mollie at most once per 30 seconds per payment, and only
+        // while it is still open; the webhook normally gets there first.
+        if ($found['provider_payment_id'] && in_array($found['status'], ['open', 'pending', 'authorized'], true)) {
+            $claim = $db->prepare('UPDATE payments SET last_checked_at = NOW() WHERE id = ? AND (last_checked_at IS NULL OR last_checked_at <= NOW() - INTERVAL 30 SECOND)');
+            $claim->execute([(int)$found['id']]);
+            if ($claim->rowCount() === 1) reconcileMolliePayment($db, PaymentGateway::get($found['provider_payment_id']), (int)$found['id']);
+        }
+        $statement = $db->prepare('SELECT py.status, py.amount_cents, p.name AS player_name, p.registration_status, t.name AS tournament_name
+            FROM payments py JOIN players p ON p.id = py.player_id JOIN tournaments t ON t.id = p.tournament_id WHERE py.id = ?');
+        $statement->execute([(int)$found['id']]);
         $stored = $statement->fetch();
-        if (!$stored) Http::json(['error' => 'Deze betaallink is ongeldig of verlopen.'], 410);
-        $payment = PaymentGateway::get($stored['provider_payment_id']);
-        reconcileMolliePayment($db, $payment, $stored);
-        Http::json(['payment' => ['status' => $payment->status, 'registration_status' => $payment->isPaid() ? 'confirmed' : $stored['registration_status'], 'player_name' => $stored['player_name'], 'tournament_name' => $stored['tournament_name'], 'amount' => '€ ' . number_format(((int)$stored['amount_cents']) / 100, 2, ',', '.')]]);
+        Http::json(['payment' => [
+            'status' => $stored['status'],
+            'registration_status' => $stored['registration_status'],
+            'player_name' => $stored['player_name'],
+            'tournament_name' => $stored['tournament_name'],
+            'amount' => '€ ' . number_format(((int)$stored['amount_cents']) / 100, 2, ',', '.'),
+        ]]);
     }
 
     if ($method === 'POST' && $path === '/api/payments/mollie-webhook') {
         $paymentId = $_POST['id'] ?? null;
-        if (!$paymentId) Http::json(['error' => 'Payment ID ontbreekt'], 400);
-        $payment = PaymentGateway::get($paymentId);
-        $statement = $db->prepare('SELECT py.id, py.player_id, py.status, p.tournament_id, p.name AS player_name, p.email, t.name AS tournament_name FROM payments py JOIN players p ON p.id = py.player_id JOIN tournaments t ON t.id = p.tournament_id WHERE py.provider_payment_id = ?');
+        if (!is_string($paymentId) || $paymentId === '' || strlen($paymentId) > 100) Http::json(['error' => 'Payment ID ontbreekt'], 400);
+        // Only ids we created are looked up at Mollie; anything else is acknowledged and ignored.
+        $statement = $db->prepare('SELECT id FROM payments WHERE provider_payment_id = ?');
         $statement->execute([$paymentId]);
-        $stored = $statement->fetch();
-        if (!$stored) Http::json(['received' => true]);
-        reconcileMolliePayment($db, $payment, $stored);
+        $paymentRowId = $statement->fetchColumn();
+        if ($paymentRowId === false) Http::json(['received' => true]);
+        reconcileMolliePayment($db, PaymentGateway::get($paymentId), (int)$paymentRowId);
         Http::json(['received' => true]);
     }
 

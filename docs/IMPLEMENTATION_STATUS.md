@@ -4,7 +4,7 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Live schema beschermd (OpenSpec-change `protect-live-bracket`)
+**Laatste afgeronde feature:** Inschrijving en betaling gehard (OpenSpec-change `harden-registration-checkout`)
 
 ## Statuslegenda
 
@@ -14,9 +14,9 @@ Dit document is het vaste startpunt voor iedere volgende bouwstap. Werk het na i
 
 ## Huidige volgende stap
 
-### `harden-registration-checkout`, en staging op TransIP zodra de gegevens er zijn
+### `harden-staff-security`, en staging op TransIP zodra de gegevens er zijn
 
-Het gepubliceerde schema is nu beschermd. De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `harden-registration-checkout` (backlog P0 #1). Daarnaast staat staging op TransIP klaar (`docs/DEPLOYMENT_TRANSIP.md`) en wacht alleen op de accountgegevens.
+Inschrijving en betaling zijn gehard (backlog P0 #1). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `harden-staff-security`. Mollie kent geen vervaltijd die we bij het aanmaken kunnen meegeven; afgesproken is dat de regel voor late betalingen dat opvangt. Staging op TransIP wacht op de accountgegevens.
 
 ## 0. Technische basis en beheerinterface
 
@@ -38,7 +38,12 @@ Het gepubliceerde schema is nu beschermd. De volgende change in `docs/OPENSPEC_G
 - ✅ Opkomstnummer als verplichte vrije tekst.
 - ✅ Controle dat een speler op de toernooidatum minimaal 18 jaar is.
 - ✅ Versievelden voor privacy- en voorwaardenacceptatie.
-- ✅ Configurabele prijs, capaciteit, datum, locatie en inschrijfdeadline.
+- ✅ Configurabele prijs, capaciteit, datum, locatie en inschrijfdeadline; de API weigert inschrijvingen na de deadline (behalve met een geldige wachtlijstuitnodiging).
+- ✅ Plekken worden onder een lock geteld en gereserveerd: gelijktijdige inschrijvingen overboeken nooit. Eén actieve inschrijving per e-mailadres; opnieuw versturen geeft dezelfde checkout.
+- ✅ Mollie wordt pas na het vastleggen van de reservering aangeroepen (iDEAL, idempotency key); bij een fout komt de plek direct vrij (502).
+- ✅ Bevestiging gebeurt precies één keer, ook als webhook en statuspagina tegelijk binnenkomen. Betaling na verlopen reservering in een vol toernooi wordt “Terugbetaling nodig” met een melding aan Administrators.
+- ✅ Verlaten checkouts worden “Verlopen”; de statuspagina vraagt Mollie hooguit eens per 30 seconden en pollt zelf met oplopende interval.
+- ✅ Lengtegrenzen op publieke velden (422), Spotify-storing geeft 503, gelijktijdige wachtlijstaanmeldingen krijgen elk een eigen positie.
 - ✅ Tijdelijke reservering van een plek tijdens de betaalflow.
 - ✅ Mollie checkout-aanmaak en webhookbasis met auditregistratie.
 - ✅ Staff-login met beveiligde sessies, CSRF-controle en rollen.
@@ -49,7 +54,7 @@ Het gepubliceerde schema is nu beschermd. De volgende change in `docs/OPENSPEC_G
 ### Nog nodig
 
 - ✅ Mollie-testbetaling end-to-end doorlopen met echte testkey.
-- ✅ Veilige bevestigingspagina met actuele Mollie-status en polling.
+- ✅ Veilige bevestigingspagina met actuele Mollie-status, oplopende polling, pauze in verborgen tabbladen en een knop “Status nu controleren”.
 - ✅ Idempotente webhook/statusverwerking en betaalbevestigingsmail via Brevo.
 - ✅ Wachtlijstformulier, dashboardbeheer, plekreservering en veilige uitnodigingslink.
 - ✅ Uitnodigingsmail wordt via Brevo verzonden of zonder key veilig in de lokale mailwachtrij gezet.
@@ -59,7 +64,7 @@ Het gepubliceerde schema is nu beschermd. De volgende change in `docs/OPENSPEC_G
 - ✅ Spotify-zoekresultaten suggereren, gekozen track opslaan en veilig terugvallen op vrije tekst.
 - ✅ Wachtwoord vergeten/herstellen voor staff met enumeratiebestendige aanvraag, eenmalige link en sessie-intrekking.
 
-Relevante migraties: `010_staff_password_resets.sql` voegt reset-tokens en het e-mailberichttype voor staff-wachtwoordherstel toe. `011_email_log_hardening.sql` maakt `email_messages.message_type` een VARCHAR(40) en verwijdert eerder gelogde links onomkeerbaar uit `metadata_json`; deze migratie moet ook op de lokale ontwikkeldatabase worden toegepast.
+Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired` en `refund_required`, betaalvelden (`idempotency_key`, `checkout_url`, `last_checked_at`) en de unieke sleutel op actieve inschrijvingen toe. `010_staff_password_resets.sql` voegt reset-tokens en het e-mailberichttype voor staff-wachtwoordherstel toe. `011_email_log_hardening.sql` maakt `email_messages.message_type` een VARCHAR(40) en verwijdert eerder gelogde links onomkeerbaar uit `metadata_json`; deze migratie moet ook op de lokale ontwikkeldatabase worden toegepast.
 
 ## 2. CRM en toernooibeheer
 
