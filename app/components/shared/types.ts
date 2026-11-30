@@ -190,7 +190,6 @@ export type LivePresentationData = {
   slides: PresentationSlide[];
   upcoming_matches: LiveMatch[];
   featured_round: { round_number: number; round_count: number; matches: LiveMatch[] } | null;
-  refreshed_at: string;
 };
 
 export type PublicTournamentTab = "schedule" | "bracket" | "results";
@@ -239,7 +238,6 @@ export type PublicTournamentData = {
   matches: PublicMatch[];
   schedule_items: PublicScheduleItem[];
   sponsors: PublicSponsor[];
-  refreshed_at: string;
 };
 
 export type StaffUser = {

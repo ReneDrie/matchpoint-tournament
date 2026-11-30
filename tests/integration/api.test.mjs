@@ -1370,6 +1370,184 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       assert.equal(sql(`SELECT capacity FROM tournaments WHERE id = ${BRACKET}`), "64");
     });
 
+    // ---------- event-day displays (edition 4, the newest live edition while these tests run) ----------
+    const DISPLAY = 4;
+    const PERSONAL_KEYS = ["email", "phone", "date_of_birth", "knltb_number", "recipient_email", "contact_email"];
+    const personalKeys = (value, path = "") =>
+      value && typeof value === "object"
+        ? Object.entries(value).flatMap(([key, child]) => [
+            ...(PERSONAL_KEYS.includes(key) ? [`${path}${key}`] : []),
+            ...personalKeys(child, `${path}${key}.`),
+          ])
+        : [];
+
+    await t.test("public feeds: one edition rule, ETag/304 and no personal data", async () => {
+      // A live 2028 edition with a published draw, a completed 2026 edition and the editions above.
+      sql(`INSERT INTO tournaments (id, name, slug, status, starts_at, registration_deadline_at, venue_name, venue_address, capacity)
+        VALUES (3, 'Matchpoint 2026', 'matchpoint-2026', 'completed', '2026-06-20 10:00:00', '2026-06-10 10:00:00', 'TVA Arkel', 'Hoefpad 5', 32),
+               (${DISPLAY}, 'Display Open 2028', 'display-open-2028', 'live', '2028-06-20 10:00:00', '2028-06-10 10:00:00', 'TVA Arkel', 'Hoefpad 5', 32)`);
+      sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
+        VALUES (${DISPLAY}, 'Display One', 'display1@matchpoint.test', '+31600000001', '1990-01-01', NOW(), '11111111', 'x', 'confirmed', 'v', NOW(), 'v', NOW()),
+               (${DISPLAY}, 'Display Two', 'display2@matchpoint.test', '+31600000002', '1990-01-01', NOW(), '22222222', 'x', 'confirmed', 'v', NOW(), 'v', NOW())`);
+      sql(
+        `INSERT INTO draws (tournament_id, status, bracket_size, published_at) VALUES (${DISPLAY}, 'published', 32, NOW())`,
+      );
+      sql(`INSERT INTO matches (tournament_id, round_number, bracket_position, player_one_id, player_two_id, status, scheduled_at)
+        SELECT ${DISPLAY}, 1, 1, MIN(id), MAX(id), 'scheduled', '2028-06-20 10:00:00' FROM players WHERE tournament_id = ${DISPLAY}`);
+      const expected = DISPLAY;
+      const tournament = await request("/api/public/tournament");
+      const live = await request("/api/public/live");
+      const page = await request("/api/public/tournament-page");
+      assert.equal(tournament.payload.tournament.id, expected);
+      assert.equal(live.payload.tournament.id, expected);
+      assert.equal(page.payload.tournament.id, expected);
+
+      // Neither feed carries personal data, also with players, matches and a published draw.
+      assert.ok(page.payload.matches.length > 0, "edition has matches");
+      assert.deepEqual(personalKeys(live.payload), []);
+      assert.deepEqual(personalKeys(page.payload), []);
+      assert.deepEqual(personalKeys(tournament.payload), []);
+
+      // ETag: unchanged data gives 304 without a body; a change gives new data.
+      const sizes = {};
+      for (const feed of ["/api/public/live", "/api/public/tournament-page"]) {
+        const first = await fetch(`${apiUrl}${feed}`);
+        const body = await first.text();
+        const etag = first.headers.get("etag");
+        assert.match(etag ?? "", /^"[0-9a-f]{32}"$/);
+        assert.equal(first.headers.get("cache-control"), "no-cache");
+        const again = await fetch(`${apiUrl}${feed}`, { headers: { "If-None-Match": etag } });
+        assert.equal(again.status, 304);
+        assert.equal((await again.text()).length, 0);
+        const otherTag = await fetch(`${apiUrl}${feed}`, { headers: { "If-None-Match": '"stale"' } });
+        assert.equal(otherTag.status, 200);
+        await otherTag.text();
+        sizes[feed] = Buffer.byteLength(body);
+      }
+      console.log(`public feed sizes (200 vs 304 = 0 bytes): ${JSON.stringify(sizes)}`);
+
+      // Hidden in the feed: nothing changes, so the ETag stays the same; a new slide changes it.
+      const before = (await fetch(`${apiUrl}/api/public/live`)).headers.get("etag");
+      sql(
+        `INSERT INTO presentation_slides (tournament_id, type, title, duration_seconds, sort_order, is_active) VALUES (${expected}, 'custom', 'ETag check', 10, 99, 1)`,
+      );
+      const after = await fetch(`${apiUrl}/api/public/live`, { headers: { "If-None-Match": before } });
+      assert.equal(after.status, 200);
+      assert.notEqual(after.headers.get("etag"), before);
+      await after.text();
+      sql("DELETE FROM presentation_slides WHERE title = 'ETag check'");
+      sql("DELETE FROM tournaments WHERE id = 3");
+      // Edition ${DISPLAY} stays for the slide tests below and is removed after them.
+    });
+
+    await t.test("slides: default duration, partial updates, valid sponsors, inactive sponsors hidden", async () => {
+      sql("DELETE FROM rate_limits");
+      const admin = await login(adminCredentials);
+      const edition = Number((await request("/api/public/live")).payload.tournament.id);
+      assert.equal(edition, DISPLAY);
+      const otherEdition = 1;
+      sql(`UPDATE tournaments SET default_slide_seconds = 15 WHERE id = ${edition}`);
+      const slidesUrl = `/api/admin/tournaments/${edition}/slides`;
+      const write = (path, method, json) => request(path, { method, cookie: admin.cookie, csrf: admin.csrf, json });
+
+      const created = await write(slidesUrl, "POST", { type: "custom", title: "Welkom" });
+      assert.equal(created.response.status, 201);
+      const slide = created.payload.slides.find((entry) => entry.title === "Welkom");
+      assert.equal(slide.duration_seconds, 15);
+      assert.equal(slide.is_active, true);
+
+      const patched = await write(`/api/admin/slides/${slide.id}`, "PATCH", { duration_seconds: 20 });
+      assert.equal(patched.response.status, 200);
+      const afterPatch = patched.payload.slides.find((entry) => entry.id === slide.id);
+      assert.equal(afterPatch.duration_seconds, 20);
+      assert.equal(afterPatch.title, "Welkom");
+      assert.equal(afterPatch.is_active, true);
+      const toggled = await write(`/api/admin/slides/${slide.id}`, "PATCH", { is_active: false });
+      const afterToggle = toggled.payload.slides.find((entry) => entry.id === slide.id);
+      assert.equal(afterToggle.is_active, false);
+      assert.equal(afterToggle.duration_seconds, 20);
+
+      // Sponsor slides: only an active sponsor of the same edition.
+      sql(
+        `INSERT INTO sponsors (tournament_id, tier_id, name) SELECT ${otherEdition}, MIN(id), 'Other Edition Sponsor' FROM sponsor_tiers WHERE tournament_id = 1`,
+      );
+      sql(`INSERT INTO sponsor_tiers (tournament_id, name) VALUES (${edition}, 'Slide Tier')`);
+      sql(
+        `INSERT INTO sponsors (tournament_id, tier_id, name) SELECT ${edition}, id, 'Slide Sponsor' FROM sponsor_tiers WHERE tournament_id = ${edition} AND name = 'Slide Tier'`,
+      );
+      const otherSponsor = sql("SELECT id FROM sponsors WHERE name = 'Other Edition Sponsor'");
+      const ownSponsor = sql("SELECT id FROM sponsors WHERE name = 'Slide Sponsor'");
+      const wrong = await write(slidesUrl, "POST", { type: "sponsor", sponsor_id: Number(otherSponsor) });
+      assert.equal(wrong.response.status, 422);
+      const sponsorSlide = await write(slidesUrl, "POST", {
+        type: "sponsor",
+        sponsor_id: Number(ownSponsor),
+        title: "Dank aan",
+      });
+      assert.equal(sponsorSlide.response.status, 201);
+      const sponsorSlideId = sponsorSlide.payload.slides.find((entry) => entry.type === "sponsor").id;
+      const wrongPatch = await write(`/api/admin/slides/${sponsorSlideId}`, "PATCH", {
+        sponsor_id: Number(otherSponsor),
+      });
+      assert.equal(wrongPatch.response.status, 422);
+
+      const liveIds = async () => (await request("/api/public/live")).payload.slides.map((entry) => entry.id);
+      assert.ok((await liveIds()).includes(sponsorSlideId));
+      sql(`UPDATE sponsors SET is_active = 0 WHERE id = ${ownSponsor}`);
+      assert.equal((await liveIds()).includes(sponsorSlideId), false);
+
+      // A Host cannot change slides.
+      const host = await login({ email: "lifecycle-host@matchpoint.test", password: "BracketHost2027!" }).catch(
+        () => null,
+      );
+      if (host) {
+        const denied = await request(`/api/admin/slides/${slide.id}`, {
+          method: "PATCH",
+          cookie: host.cookie,
+          csrf: host.csrf,
+          json: { duration_seconds: 5 },
+        });
+        assert.equal(denied.response.status, 403);
+      }
+
+      sql(`DELETE FROM presentation_slides WHERE tournament_id = ${edition}`);
+      sql("DELETE FROM sponsors WHERE name IN ('Other Edition Sponsor', 'Slide Sponsor')");
+      sql("DELETE FROM sponsor_tiers WHERE name = 'Slide Tier'");
+    });
+
+    await t.test("slide images: 8 MB is accepted, 12 MB is refused with 413 naming the 10 MB limit", async () => {
+      sql("DELETE FROM rate_limits");
+      const admin = await login(adminCredentials);
+      const edition = Number((await request("/api/public/live")).payload.tournament.id);
+      // A 1x1 JPEG padded after its end marker: still a valid image for finfo and getimagesize.
+      const jpeg = Buffer.from(
+        "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+        "base64",
+      );
+      const upload = (megabytes) => {
+        const form = new FormData();
+        const padded = Buffer.concat([jpeg, Buffer.alloc(megabytes * 1024 * 1024 - jpeg.length)]);
+        form.append("image", new Blob([padded], { type: "image/jpeg" }), `photo-${megabytes}mb.jpg`);
+        form.append("title", `Foto ${megabytes} MB`);
+        return fetch(`${apiUrl}/api/admin/tournaments/${edition}/slides/upload`, {
+          method: "POST",
+          headers: { Cookie: admin.cookie, "X-CSRF-Token": admin.csrf },
+          body: form,
+        });
+      };
+      const eight = await upload(8);
+      const eightBody = await eight.json();
+      assert.equal(eight.status, 201, JSON.stringify(eightBody));
+      const twelve = await upload(12);
+      assert.equal(twelve.status, 413);
+      assert.match((await twelve.json()).error, /10 MB/);
+      const stored = eightBody.slides.find((entry) => entry.title === "Foto 8 MB");
+      compose("exec", "-T", "api-test", "rm", "-f", `public${stored.image_path}`);
+      sql(`DELETE FROM presentation_slides WHERE tournament_id = ${edition}`);
+      sql(`DELETE FROM matches WHERE tournament_id = ${DISPLAY}`);
+      sql(`DELETE FROM tournaments WHERE id = ${DISPLAY}`);
+    });
+
     // ---------- staff security ----------
     const rateKey = (scope, identifier) => createHash("sha256").update(`${scope}|${identifier}`).digest("hex");
 

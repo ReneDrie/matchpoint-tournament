@@ -5,6 +5,7 @@
 import { Brand } from "../Brand/Brand";
 import { routeHref } from "../shared/routing";
 import type { PublicMatch, PublicTournamentTab } from "../shared/types";
+import { FeedStatus } from "../shared/FeedStatus";
 import { usePublicTournament } from "./PublicTournament.hooks";
 
 function roundLabel(round: number, total: number) {
@@ -92,7 +93,7 @@ function PublicNavigation({ tab, select }: { tab: PublicTournamentTab; select: (
 
 export function PublicTournament() {
   const page = usePublicTournament();
-  if (page.loading && !page.data)
+  if (page.loading)
     return (
       <main className="public-tournament-loading">
         <Brand />
@@ -143,9 +144,12 @@ export function PublicTournament() {
         </aside>
       </section>
       <PublicNavigation tab={page.tab} select={page.setTab} />
-      {page.offline && (
-        <p className="public-offline">Live verversen lukt even niet. De laatst bekende gegevens worden getoond.</p>
-      )}
+      <div className="public-feed-bar">
+        <FeedStatus status={page.status} fromCache={page.fromCache} receivedAt={page.receivedAt} />
+        {(page.offline || page.fromCache) && (
+          <p className="public-offline">Live verversen lukt even niet. De laatst bekende gegevens worden getoond.</p>
+        )}
+      </div>
       <div className="public-tournament-content">
         {page.tab === "schedule" && (
           <section className="public-schedule">

@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { API_URL } from "../shared/config";
 import type { LivePresentationData, PresentationSlide, StaffUser } from "../shared/types";
 
+/** Same limit as the API (backend/php.ini allows a little more, so the API can answer 413). */
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export function usePresentation(tournamentId: number, user: StaffUser) {
   const [slides, setSlides] = useState<PresentationSlide[]>([]);
   const [live, setLive] = useState<LivePresentationData | null>(null);
@@ -72,8 +74,12 @@ export function usePresentation(tournamentId: number, user: StaffUser) {
   }
 
   async function upload(file: File, title: string, duration: number) {
-    setBusy(true);
     setError("");
+    if (file.size > MAX_IMAGE_BYTES) {
+      setError(`Deze afbeelding is ${(file.size / 1024 / 1024).toFixed(1)} MB. Het maximum is 10 MB.`);
+      return;
+    }
+    setBusy(true);
     const form = new FormData();
     form.append("image", file);
     form.append("title", title);
@@ -85,7 +91,8 @@ export function usePresentation(tournamentId: number, user: StaffUser) {
         headers: { "X-CSRF-Token": user.csrf_token },
         body: form,
       });
-      const result = await response.json();
+      const result = await response.json().catch(() => ({}));
+      if (response.status === 413) throw new Error(result.error ?? "De afbeelding is te groot: het maximum is 10 MB.");
       if (!response.ok) throw new Error(result.error ?? "Afbeelding kon niet worden geüpload.");
       setSlides(result.slides);
       setEditing(null);
@@ -99,15 +106,8 @@ export function usePresentation(tournamentId: number, user: StaffUser) {
   async function toggle(slide: PresentationSlide) {
     await jsonRequest(`/api/admin/slides/${slide.id}`, {
       method: "PATCH",
-      body: JSON.stringify({
-        title: slide.title,
-        subtitle: slide.content_json?.subtitle,
-        body: slide.content_json?.body,
-        round_number: slide.content_json?.round_number,
-        sponsor_id: slide.sponsor_id,
-        duration_seconds: slide.duration_seconds,
-        is_active: !slide.is_active,
-      }),
+      // Partial update: only the active state changes.
+      body: JSON.stringify({ is_active: !slide.is_active }),
     });
   }
 

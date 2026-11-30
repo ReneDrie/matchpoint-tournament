@@ -3,9 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { API_URL } from "../shared/config";
 import type { CorrectionImpact, MatchesData, StaffUser, TournamentMatch } from "../shared/types";
-import { usePolling } from "../shared/usePolling";
-
-const REFRESH_MS = 10_000;
+import { usePolledResource } from "../shared/usePolledResource";
 
 export function roundLabel(round: number, roundCount: number) {
   if (round === roundCount) return "Finale";
@@ -22,67 +20,25 @@ export type MatchAction = "winner" | "walkover" | "clear";
  */
 export type PendingResult = { match: TournamentMatch; action: MatchAction; winnerId: number | null };
 
+const EMPTY: MatchesData = { matches: [], round_count: 0, results_open: true };
+
 export function useMatches(tournamentId: number, user: StaffUser) {
-  const [data, setData] = useState<MatchesData>({ matches: [], round_count: 0, results_open: true });
-  const [round, setRound] = useState(1);
+  // Results entered on another device appear within 10 seconds (shared poller: sequential,
+  // slower while hidden, backoff after errors). A failed refresh keeps the last known state.
+  const feed = usePolledResource<MatchesData>(`${API_URL}/api/admin/matches?tournament_id=${tournamentId}`, {
+    credentials: "include",
+    errorMessage: "Wedstrijden konden niet worden geladen.",
+  });
+  const data = feed.data ?? EMPTY;
+  const [chosenRound, setRound] = useState(1);
+  const round = data.round_count && chosenRound > data.round_count ? data.round_count : chosenRound;
   const [selected, setSelected] = useState<PendingResult | null>(null);
   const [impact, setImpact] = useState<CorrectionImpact[] | null>(null);
-  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function fetchMatches() {
-    const response = await fetch(`${API_URL}/api/admin/matches?tournament_id=${tournamentId}`, {
-      credentials: "include",
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error ?? "Wedstrijden konden niet worden geladen.");
-    return result as MatchesData;
-  }
-
-  async function load() {
-    setLoading(true);
-    setError("");
-    try {
-      const result = await fetchMatches();
-      setData(result);
-      if (result.round_count && round > result.round_count) setRound(result.round_count);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Wedstrijden konden niet worden geladen.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    let active = true;
-    fetch(`${API_URL}/api/admin/matches?tournament_id=${tournamentId}`, { credentials: "include" })
-      .then(async (response) => {
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error ?? "Wedstrijden konden niet worden geladen.");
-        if (active) setData(result);
-      })
-      .catch((cause) => {
-        if (active) setError(cause instanceof Error ? cause.message : "Wedstrijden konden niet worden geladen.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [tournamentId]);
-
-  // Results entered on another device appear within 10 seconds. A failed background refresh keeps
-  // the last known state on screen; the next tick tries again.
-  usePolling(async () => {
-    if (busy) return;
-    try {
-      setData(await fetchMatches());
-    } catch {
-      // Ignored on purpose: see above.
-    }
-  }, REFRESH_MS);
+  const [submitError, setSubmitError] = useState("");
+  // Background refresh errors are only shown while nothing has loaded yet.
+  const error = submitError || (feed.data === null ? feed.error : "");
+  const loading = feed.status === "loading" && feed.data === null;
 
   // Show which later results a correction or clear removes, before the user confirms.
   const needsImpact =
@@ -113,7 +69,7 @@ export function useMatches(tournamentId: number, user: StaffUser) {
   function open(match: TournamentMatch, action: MatchAction, winnerId: number | null = null) {
     if (!data.results_open || !match.player_one_id || !match.player_two_id) return;
     if (match.player_one_is_bye || match.player_two_is_bye) return;
-    setError("");
+    setSubmitError("");
     setSelected({ match: { ...match }, action, winnerId });
   }
 
@@ -121,7 +77,7 @@ export function useMatches(tournamentId: number, user: StaffUser) {
     if (!selected) return;
     if (selected.action !== "clear" && !selected.winnerId) return;
     setBusy(true);
-    setError("");
+    setSubmitError("");
     const path = selected.action === "clear" ? "clear" : "winner";
     const body =
       selected.action === "clear"
@@ -140,14 +96,14 @@ export function useMatches(tournamentId: number, user: StaffUser) {
       });
       const result = await response.json();
       // A refused change comes with the current state: show it, so the user can decide again.
-      if (Array.isArray(result.matches)) setData(result);
+      if (Array.isArray(result.matches)) feed.replace(result);
       if (!response.ok) {
         setSelected(null);
         throw new Error(result.error ?? "De uitslag kon niet worden opgeslagen.");
       }
       setSelected(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "De uitslag kon niet worden opgeslagen.");
+      setSubmitError(cause instanceof Error ? cause.message : "De uitslag kon niet worden opgeslagen.");
     } finally {
       setBusy(false);
     }
@@ -171,6 +127,6 @@ export function useMatches(tournamentId: number, user: StaffUser) {
     setWalkoverWinner: (winnerId: number) => setSelected((current) => (current ? { ...current, winnerId } : current)),
     submit,
     closeConfirm: () => setSelected(null),
-    reload: load,
+    reload: feed.refresh,
   };
 }

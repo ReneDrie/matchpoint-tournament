@@ -1,41 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { API_URL } from "../shared/config";
 import type { PublicTournamentData, PublicTournamentTab } from "../shared/types";
+import { useDisplayServiceWorker } from "../shared/useDisplayServiceWorker";
+import { usePolledResource } from "../shared/usePolledResource";
 
 export function usePublicTournament() {
-  const [data, setData] = useState<PublicTournamentData | null>(null);
+  useDisplayServiceWorker();
+  const feed = usePolledResource<PublicTournamentData>(`${API_URL}/api/public/tournament-page`, {
+    cacheKey: "tournament-page",
+    errorMessage: "De toernooigegevens konden niet worden geladen.",
+  });
+  const data = feed.data;
   const [tab, setTab] = useState<PublicTournamentTab>("schedule");
-  const [loading, setLoading] = useState(true);
-  const [offline, setOffline] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-
-    async function refresh() {
-      try {
-        const response = await fetch(`${API_URL}/api/public/tournament-page`, { cache: "no-store" });
-        if (!response.ok) throw new Error("De toernooigegevens konden niet worden geladen.");
-        const result = await response.json();
-        if (active) {
-          setData(result);
-          setOffline(false);
-        }
-      } catch {
-        if (active) setOffline(true);
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void refresh();
-    const interval = window.setInterval(refresh, 10_000);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-    };
-  }, []);
 
   const schedule = useMemo(() => {
     if (!data) return [];
@@ -54,5 +32,16 @@ export function usePublicTournament() {
     [data],
   );
 
-  return { data, tab, setTab, schedule, results, loading, offline };
+  return {
+    data,
+    tab,
+    setTab,
+    schedule,
+    results,
+    loading: feed.status === "loading" && !data,
+    offline: feed.status === "offline",
+    status: feed.status,
+    fromCache: feed.fromCache,
+    receivedAt: feed.receivedAt,
+  };
 }

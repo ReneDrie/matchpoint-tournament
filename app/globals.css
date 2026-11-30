@@ -5442,3 +5442,59 @@ td {
   font-weight: 800;
   opacity: 0.75;
 }
+
+/* Connection state and last update on the public screens (fix-event-day-displays). */
+.feed-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted, #6b5d6e);
+}
+.feed-status > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #1f9d55;
+}
+.feed-status.stale {
+  color: #8b5d00;
+}
+.feed-status.stale > span {
+  background: #d97706;
+}
+.public-feed-bar {
+  width: min(1240px, calc(100% - 48px));
+  margin: 14px auto 0;
+  display: grid;
+  gap: 8px;
+}
+.public-feed-bar .public-offline {
+  width: auto;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .public-feed-bar {
+    width: min(100% - 28px, 1240px);
+  }
+}
+.live-presentation .live-feed-status {
+  display: inline-flex;
+  margin: 0;
+  position: absolute;
+  z-index: 5;
+  left: 2vw;
+  bottom: 2vh;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(32, 0, 37, 0.55);
+  color: rgba(255, 255, 255, 0.55);
+  font-size: clamp(10px, 0.8vw, 14px);
+}
+/* While stale the notice must be readable from across the venue. */
+.live-presentation .live-feed-status.stale {
+  background: rgba(139, 93, 0, 0.9);
+  color: white;
+  font-size: clamp(12px, 1.1vw, 20px);
+}
