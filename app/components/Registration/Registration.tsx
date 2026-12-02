@@ -3,8 +3,7 @@
 import { Brand } from "../Brand/Brand";
 import { SHOW_ADMIN_SHORTCUT } from "../shared/config";
 import { routeHref } from "../shared/routing";
-import { useEffect, useState } from "react";
-import { API_URL } from "../shared/config";
+import { SpotifySongField } from "../shared/SpotifySongField";
 import type { TournamentConfig } from "../shared/types";
 import { useRegistrationForm } from "./Registration.hooks";
 import { WaitlistForm } from "./WaitlistForm";
@@ -29,39 +28,6 @@ export function Registration({ close, tournament }: { close: () => void; tournam
   const registrationClosed = Boolean(
     tournament && !tournament.registration_available && !tournament.registration_full && !registration.invitationToken,
   );
-  const [tracks, setTracks] = useState<
-    Array<{ id: string; title: string; artists: string; album: string; image_url: string | null; spotify_url: string }>
-  >([]);
-  const [spotifyState, setSpotifyState] = useState<"idle" | "loading" | "unavailable">("idle");
-
-  useEffect(() => {
-    const query = form.entrance_song_query.trim();
-    if (query.length < 2 || form.entrance_song_url) {
-      return;
-    }
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setSpotifyState("loading");
-      try {
-        const response = await fetch(`${API_URL}/api/spotify/search?q=${encodeURIComponent(query)}`, {
-          signal: controller.signal,
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        setTracks(result.tracks ?? []);
-        setSpotifyState("idle");
-      } catch (cause) {
-        if (cause instanceof DOMException && cause.name === "AbortError") return;
-        setTracks([]);
-        setSpotifyState("unavailable");
-      }
-    }, 450);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [form.entrance_song_query, form.entrance_song_url]);
-
   return (
     <div className="registration-page">
       <header>
@@ -249,54 +215,15 @@ export function Registration({ close, tournament }: { close: () => void; tournam
                     <h3 id="entrance-song-heading">Opkomstnummer</h3>
                     <p>Kies het nummer waarmee je tijdens het toernooi wilt opkomen.</p>
                   </div>
-                  <label>
-                    Artiest en titel
-                    <input
-                      required
-                      value={form.entrance_song_query}
-                      onChange={(e) => update("entrance_song_query", e.target.value)}
-                      placeholder="Artiest – titel"
-                    />
-                  </label>
-                  <small className="hint">Tijdens het typen zoeken we naar de bijpassende Spotify-track.</small>
-                  {spotifyState === "loading" && <small className="hint">Spotify doorzoeken…</small>}
-                  {spotifyState === "unavailable" && (
-                    <small className="hint">Spotify zoeken is nu niet beschikbaar. Je vrije tekst blijft geldig.</small>
-                  )}
-                  {form.entrance_song_url && (
-                    <div className="spotify-selection">
-                      ✓ Spotify-track gekozen. Pas de tekst aan om opnieuw te zoeken.
-                    </div>
-                  )}
-                  {!form.entrance_song_url && form.entrance_song_query.trim().length >= 2 && tracks.length > 0 && (
-                    <div className="spotify-results" role="listbox" aria-label="Spotify zoekresultaten">
-                      {tracks.map((track) => (
-                        <button
-                          type="button"
-                          key={track.id}
-                          onClick={() => {
-                            update("entrance_song_query", `${track.artists} – ${track.title}`);
-                            update("entrance_song_url", track.spotify_url);
-                            setTracks([]);
-                          }}
-                        >
-                          {track.image_url ? (
-                            // Spotify artwork comes from a dynamic CDN URL returned by its API.
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={track.image_url} alt="" />
-                          ) : (
-                            <span className="spotify-placeholder">♫</span>
-                          )}
-                          <span>
-                            <strong>{track.title}</strong>
-                            <small>
-                              {track.artists} · {track.album}
-                            </small>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <SpotifySongField
+                    query={form.entrance_song_query}
+                    url={form.entrance_song_url}
+                    change={(value) => update("entrance_song_query", value)}
+                    pick={(query, url) => {
+                      update("entrance_song_query", query);
+                      update("entrance_song_url", url);
+                    }}
+                  />
                 </section>
                 <label className="consent">
                   <input

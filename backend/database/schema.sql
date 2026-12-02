@@ -98,15 +98,18 @@ CREATE TABLE players (
   knltb_number VARCHAR(40) NULL,
   singles_rating VARCHAR(20) NULL,
   doubles_rating VARCHAR(20) NULL,
+  no_association_membership BOOLEAN NOT NULL DEFAULT FALSE,
   entrance_song_query VARCHAR(255) NOT NULL,
   entrance_song_url VARCHAR(500) NULL,
   registration_status ENUM('payment_pending','confirmed','cancelled','refunded','expired','refund_required') NOT NULL DEFAULT 'payment_pending',
   payment_reservation_expires_at DATETIME NULL,
   checked_in_at DATETIME NULL,
   privacy_version VARCHAR(40) NOT NULL,
-  privacy_accepted_at DATETIME NOT NULL,
+  privacy_accepted_at DATETIME NULL,
   terms_version VARCHAR(40) NOT NULL,
-  terms_accepted_at DATETIME NOT NULL,
+  terms_accepted_at DATETIME NULL,
+  added_by_user_id BIGINT UNSIGNED NULL,
+  added_by_staff_at DATETIME NULL,
   anonymized_at DATETIME NULL,
   -- At most one pending or confirmed registration per email per edition.
   active_email VARCHAR(190)
@@ -114,6 +117,7 @@ CREATE TABLE players (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT players_tournament_fk FOREIGN KEY (tournament_id) REFERENCES tournaments(id) ON DELETE CASCADE,
+  CONSTRAINT players_added_by_fk FOREIGN KEY (added_by_user_id) REFERENCES users(id) ON DELETE SET NULL,
   UNIQUE KEY players_number_unique (tournament_id, player_number),
   INDEX players_status_idx (tournament_id, registration_status),
   INDEX players_email_idx (tournament_id, email),
@@ -194,6 +198,7 @@ CREATE TABLE sponsors (
   website_url VARCHAR(500) NULL,
   logo_path VARCHAR(500) NULL,
   player_limit_override SMALLINT UNSIGNED NULL,
+  invoice_amount_cents INT UNSIGNED NULL,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   show_on_public_pages BOOLEAN NOT NULL DEFAULT TRUE,
   sort_order SMALLINT NOT NULL DEFAULT 0,
@@ -400,4 +405,5 @@ INSERT INTO schema_migrations (version) VALUES
   ('010_staff_password_resets'),
   ('011_email_log_hardening'),
   ('012_bracket_protection'),
-  ('013_registration_checkout');
+  ('013_registration_checkout'),
+  ('014_crm_consistency');

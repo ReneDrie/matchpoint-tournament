@@ -12,7 +12,9 @@ type PlayerForm = {
   knltb_number: string;
   singles_rating: string;
   doubles_rating: string;
+  no_tennis_association_membership: boolean;
   entrance_song_query: string;
+  entrance_song_url: string;
   registration_status: string;
   tournament_name: string;
   expires_at: string;
@@ -26,7 +28,9 @@ const emptyForm: PlayerForm = {
   knltb_number: "",
   singles_rating: "",
   doubles_rating: "",
+  no_tennis_association_membership: false,
   entrance_song_query: "",
+  entrance_song_url: "",
   registration_status: "",
   tournament_name: "",
   expires_at: "",
@@ -47,14 +51,26 @@ export function usePlayerSelfService(token: string) {
       .then(async (response) => {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error ?? "Je persoonlijke link is niet geldig.");
-        setForm({ ...emptyForm, ...result.player });
+        setForm({
+          ...emptyForm,
+          ...result.player,
+          knltb_number: result.player.knltb_number ?? "",
+          singles_rating: result.player.singles_rating ?? "",
+          doubles_rating: result.player.doubles_rating ?? "",
+          entrance_song_url: result.player.entrance_song_url ?? "",
+        });
       })
       .catch((cause) => setError(cause instanceof Error ? cause.message : "Je persoonlijke link is niet geldig."))
       .finally(() => setLoading(false));
   }, [token]);
 
-  function update(field: keyof PlayerForm, value: string) {
-    setForm((current) => ({ ...current, [field]: value }));
+  function update(field: keyof PlayerForm, value: string | boolean) {
+    setForm((current) => ({
+      ...current,
+      [field]: value,
+      // New song text no longer matches the picked Spotify track.
+      ...(field === "entrance_song_query" ? { entrance_song_url: "" } : {}),
+    }));
   }
 
   async function requestLink(event: FormEvent) {

@@ -87,7 +87,8 @@ export function PlayerTable({
               )}
               <td>
                 <div className="row-actions">
-                  {onCheckIn && (
+                  {/* Only confirmed players can check in; an earlier check-in can always be undone. */}
+                  {onCheckIn && (player.registration_status === "confirmed" || player.checked_in_at) && (
                     <button
                       className={player.checked_in_at ? "secondary checkin active" : "secondary checkin"}
                       onClick={() => onCheckIn(player)}

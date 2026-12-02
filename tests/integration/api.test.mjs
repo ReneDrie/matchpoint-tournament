@@ -1021,6 +1021,393 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       }
     });
 
+    // ---------- CRM consistency (edition 1, before the bracket edition becomes the public one) ----------
+    const staffPlayer = (email, overrides = {}) => ({
+      name: "Staff Added",
+      email,
+      phone: "+31611111111",
+      date_of_birth: "1990-01-01",
+      entrance_song_query: "Queen - Don't Stop Me Now",
+      knltb_number: "12345678",
+      ...overrides,
+    });
+    const asAdmin = async () => {
+      sql("DELETE FROM rate_limits");
+      const admin = await login(adminCredentials);
+      return (path, method, json) => request(path, { method, cookie: admin.cookie, csrf: admin.csrf, json });
+    };
+    const playerId = (email) => Number(sql(`SELECT id FROM players WHERE email = '${email}' ORDER BY id DESC LIMIT 1`));
+
+    await t.test(
+      "crm: manual add and reactivation use the public seat rule; staff-added players accept nothing",
+      async () => {
+        const admin = await asAdmin();
+        await fillEditionOne(1);
+        try {
+          // The last seat is held by a live checkout: a regular staff add is refused.
+          const holder = await register("seat-holder@matchpoint.test");
+          assert.equal(holder.response.status, 201);
+          const refused = await admin("/api/admin/players", "POST", staffPlayer("manual-one@matchpoint.test"));
+          assert.equal(refused.response.status, 409, JSON.stringify(refused.payload));
+
+          // The checkout lapses: the seat is free for the staff add.
+          sql(
+            "UPDATE players SET payment_reservation_expires_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE email = 'seat-holder@matchpoint.test'",
+          );
+          const added = await admin("/api/admin/players", "POST", staffPlayer("manual-one@matchpoint.test"));
+          assert.equal(added.response.status, 201, JSON.stringify(added.payload));
+          assert.equal(
+            sql(
+              "SELECT CONCAT(COALESCE(privacy_accepted_at, 'none'), '|', COALESCE(terms_accepted_at, 'none'), '|', added_by_staff_at IS NOT NULL, '|', added_by_user_id IS NOT NULL) FROM players WHERE email = 'manual-one@matchpoint.test'",
+            ),
+            "none|none|1|1",
+          );
+          const notice = lastMail("staff_added_notice", "manual-one@matchpoint.test");
+          assert.match(notice.html, /privacyverklaring/);
+          assert.match(notice.html, /toernooivoorwaarden/);
+          assert.ok(linkToken(notice), "manage link in the notice");
+          const detail = await admin(`/api/admin/players/${playerId("manual-one@matchpoint.test")}`, "GET");
+          assert.equal(detail.payload.player.privacy_accepted_at, null);
+          assert.ok(detail.payload.player.added_by_staff_at);
+
+          // Cancel, let someone else take the seat, then reactivation is refused until a seat frees up.
+          const id = playerId("manual-one@matchpoint.test");
+          const body = (status) => ({ ...staffPlayer("manual-one@matchpoint.test"), registration_status: status });
+          assert.equal((await admin(`/api/admin/players/${id}`, "PATCH", body("cancelled"))).response.status, 200);
+          assert.equal((await register("seat-taker@matchpoint.test")).response.status, 201);
+          const reactivate = await admin(`/api/admin/players/${id}`, "PATCH", body("confirmed"));
+          assert.equal(reactivate.response.status, 409, JSON.stringify(reactivate.payload));
+          assert.equal(sql(`SELECT registration_status FROM players WHERE id = ${id}`), "cancelled");
+          sql(
+            "UPDATE players SET payment_reservation_expires_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE email = 'seat-taker@matchpoint.test'",
+          );
+          assert.equal((await admin(`/api/admin/players/${id}`, "PATCH", body("confirmed"))).response.status, 200);
+        } finally {
+          sql(
+            "DELETE FROM payments WHERE player_id IN (SELECT id FROM players WHERE email IN ('seat-holder@matchpoint.test', 'seat-taker@matchpoint.test'))",
+          );
+          sql(
+            "DELETE FROM players WHERE email IN ('seat-holder@matchpoint.test', 'seat-taker@matchpoint.test', 'manual-one@matchpoint.test')",
+          );
+          emptyEditionOne();
+        }
+      },
+    );
+
+    await t.test("crm: sponsor limits only on (re)linking, allowances cannot drop below assigned players", async () => {
+      const admin = await asAdmin();
+      sql(
+        "INSERT INTO sponsor_tiers (tournament_id, name, cost_cents, included_players) VALUES (1, 'CRM Package', 50000, 2)",
+      );
+      const tierId = Number(sql("SELECT id FROM sponsor_tiers WHERE name = 'CRM Package'"));
+      const created = await admin("/api/admin/sponsors", "POST", {
+        tournament_id: 1,
+        name: "CRM Sponsor",
+        tier_id: tierId,
+        invoice_amount_cents: 40000,
+        website_url: "https://crm.example.nl",
+      });
+      assert.equal(created.response.status, 201, JSON.stringify(created.payload));
+      const sponsorId = created.payload.sponsor_id;
+      try {
+        for (const email of ["sponsored-a@matchpoint.test", "sponsored-b@matchpoint.test"]) {
+          const added = await admin("/api/admin/players", "POST", staffPlayer(email, { sponsor_id: sponsorId }));
+          assert.equal(added.response.status, 201, JSON.stringify(added.payload));
+        }
+        // Package full: a third sponsor player is refused.
+        assert.equal(
+          (
+            await admin(
+              "/api/admin/players",
+              "POST",
+              staffPlayer("sponsored-c@matchpoint.test", { sponsor_id: sponsorId }),
+            )
+          ).response.status,
+          409,
+        );
+
+        // Invoice amount per sponsor, package price unchanged.
+        const list = await admin("/api/admin/sponsors?tournament_id=1", "GET");
+        const listed = list.payload.sponsors.find((entry) => entry.id === sponsorId);
+        assert.equal(Number(listed.invoice_cents), 40000);
+        assert.equal(Number(listed.package_cost_cents), 50000);
+
+        // Lowering the package or the override below 2 assigned players is a 409 naming the sponsor.
+        const lowerPackage = await admin(`/api/admin/sponsor-tiers/${tierId}`, "PATCH", {
+          name: "CRM Package",
+          cost_cents: 50000,
+          included_players: 1,
+        });
+        assert.equal(lowerPackage.response.status, 409);
+        assert.deepEqual(lowerPackage.payload.sponsors, ["CRM Sponsor"]);
+        const sponsorBody = { name: "CRM Sponsor", tier_id: tierId, website_url: "https://crm.example.nl" };
+        const lowerOverride = await admin(`/api/admin/sponsors/${sponsorId}`, "PATCH", {
+          ...sponsorBody,
+          player_limit_override: 1,
+        });
+        assert.equal(lowerOverride.response.status, 409);
+        assert.match(lowerOverride.payload.error, /CRM Sponsor/);
+
+        // Website must be http(s).
+        const script = await admin(`/api/admin/sponsors/${sponsorId}`, "PATCH", {
+          ...sponsorBody,
+          website_url: "javascript:alert(1)",
+        });
+        assert.equal(script.response.status, 422);
+
+        // A deactivated sponsor's players can still be edited and cancelled.
+        assert.equal(
+          (await admin(`/api/admin/sponsors/${sponsorId}`, "PATCH", { ...sponsorBody, is_active: false })).response
+            .status,
+          200,
+        );
+        const a = playerId("sponsored-a@matchpoint.test");
+        const edit = await admin(`/api/admin/players/${a}`, "PATCH", {
+          ...staffPlayer("sponsored-a@matchpoint.test", { phone: "+31699999999" }),
+          sponsor_id: sponsorId,
+          registration_status: "confirmed",
+        });
+        assert.equal(edit.response.status, 200, JSON.stringify(edit.payload));
+        const cancel = await admin(`/api/admin/players/${a}`, "PATCH", {
+          ...staffPlayer("sponsored-a@matchpoint.test"),
+          sponsor_id: sponsorId,
+          registration_status: "cancelled",
+        });
+        assert.equal(cancel.response.status, 200, JSON.stringify(cancel.payload));
+
+        // Delete: refused while players are linked.
+        assert.equal((await admin(`/api/admin/sponsors/${sponsorId}`, "DELETE")).response.status, 409);
+      } finally {
+        sql("DELETE FROM players WHERE email LIKE 'sponsored-%@matchpoint.test'");
+      }
+      // Without players: delete removes the sponsor, its slides and its logo.
+      sql(
+        `INSERT INTO presentation_slides (tournament_id, type, title, sponsor_id, duration_seconds, sort_order, is_active) VALUES (1, 'sponsor', 'CRM slide', ${sponsorId}, 10, 50, 1)`,
+      );
+      sql(`UPDATE sponsors SET logo_path = '/uploads/sponsors/crm-logo.svg' WHERE id = ${sponsorId}`);
+      compose("exec", "-T", "api-test", "sh", "-c", "printf x > public/uploads/sponsors/crm-logo.svg");
+      const deleted = await admin(`/api/admin/sponsors/${sponsorId}`, "DELETE");
+      assert.equal(deleted.response.status, 200, JSON.stringify(deleted.payload));
+      assert.equal(deleted.payload.slides_removed, 1);
+      assert.equal(sql(`SELECT COUNT(*) FROM sponsors WHERE id = ${sponsorId}`), "0");
+      assert.equal(sql("SELECT COUNT(*) FROM presentation_slides WHERE title = 'CRM slide'"), "0");
+      assert.doesNotMatch(compose("exec", "-T", "api-test", "ls", "public/uploads/sponsors"), /crm-logo/);
+      sql(`DELETE FROM sponsor_tiers WHERE id = ${tierId}`);
+    });
+
+    await t.test("crm: only confirmed players check in, and the entry carries its edition", async () => {
+      const admin = await asAdmin();
+      assert.equal(
+        (await admin("/api/admin/players", "POST", staffPlayer("checkin@matchpoint.test"))).response.status,
+        201,
+      );
+      const id = playerId("checkin@matchpoint.test");
+      try {
+        const checkedIn = await admin(`/api/admin/players/${id}/check-in`, "PATCH", { checked_in: true });
+        assert.equal(checkedIn.response.status, 200);
+        const audit = await admin("/api/admin/audit-log?action=player.checked_in&tournament_id=1", "GET");
+        assert.ok(audit.payload.entries.some((entry) => entry.entity_id === id));
+        assert.equal(
+          (await admin(`/api/admin/players/${id}/check-in`, "PATCH", { checked_in: false })).response.status,
+          200,
+        );
+
+        sql(`UPDATE players SET registration_status = 'cancelled' WHERE id = ${id}`);
+        const refused = await admin(`/api/admin/players/${id}/check-in`, "PATCH", { checked_in: true });
+        assert.equal(refused.response.status, 409);
+        assert.equal(sql(`SELECT COALESCE(checked_in_at, 'none') FROM players WHERE id = ${id}`), "none");
+      } finally {
+        sql(`DELETE FROM players WHERE id = ${id}`);
+      }
+    });
+
+    await t.test("crm: a broadcast reaches exactly the previewed, still active players", async () => {
+      const admin = await asAdmin();
+      for (const email of ["mail-active@matchpoint.test", "mail-cancelled@matchpoint.test"]) {
+        assert.equal((await admin("/api/admin/players", "POST", staffPlayer(email))).response.status, 201);
+      }
+      sql("UPDATE players SET registration_status = 'cancelled' WHERE email = 'mail-cancelled@matchpoint.test'");
+      const ids = [playerId("mail-active@matchpoint.test"), playerId("mail-cancelled@matchpoint.test")];
+      const message = {
+        tournament_id: 1,
+        subject: "Selectietest",
+        body: "Hallo {naam}",
+        filter: "confirmed",
+        player_ids: ids,
+      };
+      try {
+        const preview = await admin("/api/admin/emails/broadcast", "POST", { ...message, preview: true });
+        assert.equal(preview.response.status, 200);
+        assert.deepEqual(preview.payload, { recipients: 1, preview: true });
+        const sent = await admin("/api/admin/emails/broadcast", "POST", message);
+        assert.equal(sent.payload.recipients, 1);
+        const mails = outbox().filter((mail) => mail.message_type === "broadcast" && mail.subject === "Selectietest");
+        assert.deepEqual(
+          mails.map((mail) => mail.recipient),
+          ["mail-active@matchpoint.test"],
+        );
+      } finally {
+        sql("DELETE FROM players WHERE email IN ('mail-active@matchpoint.test', 'mail-cancelled@matchpoint.test')");
+      }
+    });
+
+    await t.test(
+      "crm: the no-membership declaration is stored and honoured in every edit path; new song text clears the link",
+      async () => {
+        const admin = await asAdmin();
+        // Registration: only one strength is not enough; the declaration is.
+        const half = await register("half-rating@matchpoint.test", {
+          knltb_number: "",
+          singles_rating: "7",
+          doubles_rating: "",
+        });
+        assert.equal(half.response.status, 422);
+        const member = await register("no-member@matchpoint.test", {
+          knltb_number: "",
+          no_tennis_association_membership: true,
+        });
+        assert.equal(member.response.status, 201, JSON.stringify(member.payload));
+        assert.equal(
+          sql("SELECT no_association_membership FROM players WHERE email = 'no-member@matchpoint.test'"),
+          "1",
+        );
+        const id = playerId("no-member@matchpoint.test");
+        try {
+          // Staff change the phone number without knowing a KNLTB number or strengths.
+          const edit = await admin(`/api/admin/players/${id}`, "PATCH", {
+            ...staffPlayer("no-member@matchpoint.test", { knltb_number: "", phone: "+31688888888" }),
+            registration_status: "payment_pending",
+          });
+          assert.equal(edit.response.status, 200, JSON.stringify(edit.payload));
+
+          // Staff add with the declaration; then self-service via the link in the notice.
+          const added = await admin(
+            "/api/admin/players",
+            "POST",
+            staffPlayer("self-service-song@matchpoint.test", {
+              knltb_number: "",
+              no_tennis_association_membership: true,
+            }),
+          );
+          assert.equal(added.response.status, 201, JSON.stringify(added.payload));
+          sql(
+            "UPDATE players SET entrance_song_url = 'https://open.spotify.com/track/0123456789abcdefghijkl' WHERE email = 'self-service-song@matchpoint.test'",
+          );
+          const token = linkToken(lastMail("staff_added_notice", "self-service-song@matchpoint.test"));
+          const me = await request(`/api/players/me?token=${token}`);
+          assert.equal(me.payload.player.no_tennis_association_membership, true);
+          const saved = await request("/api/players/me", {
+            method: "PATCH",
+            json: {
+              token,
+              name: "Staff Added",
+              phone: "+31611111111",
+              date_of_birth: "1990-01-01",
+              knltb_number: "",
+              singles_rating: "",
+              doubles_rating: "",
+              entrance_song_query: "A completely different song",
+            },
+          });
+          assert.equal(saved.response.status, 200, JSON.stringify(saved.payload));
+          assert.equal(
+            sql(
+              "SELECT CONCAT(entrance_song_query, '|', COALESCE(entrance_song_url, 'none')) FROM players WHERE email = 'self-service-song@matchpoint.test'",
+            ),
+            "A completely different song|none",
+          );
+        } finally {
+          sql(
+            "DELETE FROM payments WHERE player_id IN (SELECT id FROM players WHERE email IN ('no-member@matchpoint.test', 'half-rating@matchpoint.test'))",
+          );
+          sql(
+            "DELETE FROM players WHERE email IN ('no-member@matchpoint.test', 'half-rating@matchpoint.test', 'self-service-song@matchpoint.test')",
+          );
+        }
+      },
+    );
+
+    await t.test(
+      "crm: the overview shows real progress, upcoming matches and the latest registrations, names only",
+      async () => {
+        const admin = await asAdmin();
+        assert.equal(
+          (await admin("/api/admin/players", "POST", staffPlayer("overview-old@matchpoint.test"))).response.status,
+          201,
+        );
+        assert.equal(
+          (
+            await admin(
+              "/api/admin/players",
+              "POST",
+              staffPlayer("overview-new@matchpoint.test", { name: "Newest Player" }),
+            )
+          ).response.status,
+          201,
+        );
+        sql(
+          "UPDATE players SET created_at = created_at - INTERVAL 1 HOUR WHERE email = 'overview-old@matchpoint.test'",
+        );
+        sql(`INSERT INTO matches (tournament_id, round_number, bracket_position, status, scheduled_at, result_type) VALUES
+        (1, 1, 1, 'complete', '2027-06-26 09:00:00', 'played'),
+        (1, 1, 2, 'complete', '2027-06-26 09:00:00', 'bye'),
+        (1, 1, 3, 'scheduled', '2027-06-26 09:30:00', NULL),
+        (1, 2, 1, 'draft', NULL, NULL)`);
+        try {
+          const host = await createHost(await login(adminCredentials), "overview-host@matchpoint.test");
+          const overview = await request("/api/admin/overview?tournament_id=1", { cookie: host.cookie });
+          assert.equal(overview.response.status, 200);
+          // The bye is not a played match: 1 of 3 real matches, current round 1 of 2.
+          assert.deepEqual(overview.payload.matches, { total: 3, completed: 1, round_count: 2, current_round: 1 });
+          assert.equal(overview.payload.upcoming.length, 1);
+          assert.equal(overview.payload.upcoming[0].bracket_position, 3);
+          assert.equal(overview.payload.latest_registrations[0].name, "Newest Player");
+          for (const entry of overview.payload.latest_registrations) {
+            assert.deepEqual(Object.keys(entry).sort(), [
+              "created_at",
+              "id",
+              "name",
+              "player_number",
+              "registration_status",
+            ]);
+          }
+        } finally {
+          sql("DELETE FROM matches WHERE tournament_id = 1");
+          sql("DELETE FROM players WHERE email IN ('overview-old@matchpoint.test', 'overview-new@matchpoint.test')");
+        }
+      },
+    );
+
+    await t.test("crm: migration 014 backfills the declaration and corrects staff-added consent", async () => {
+      sqlRoot(
+        "CREATE DATABASE matchpoint_backfill CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL ON matchpoint_backfill.* TO 'matchpoint_test'@'%'",
+      );
+      const db = ["-e", "DB_DATABASE=matchpoint_backfill", "api-test", "php"];
+      assert.equal(php(...db, "bin/migrate.php").status, 0);
+      // Back to the state before 014, with data from that time.
+      sqlRoot(`USE matchpoint_backfill;
+        DELETE FROM schema_migrations WHERE version = '014_crm_consistency';
+        ALTER TABLE players DROP FOREIGN KEY players_added_by_fk;
+        ALTER TABLE players DROP COLUMN added_by_user_id, DROP COLUMN added_by_staff_at, DROP COLUMN no_association_membership;
+        ALTER TABLE sponsors DROP COLUMN invoice_amount_cents;
+        INSERT INTO users (id, name, email, password_hash, role) VALUES (90, 'Old Admin', 'old-admin@matchpoint.test', 'x', 'administrator');
+        INSERT INTO players (id, tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, singles_rating, doubles_rating, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at) VALUES
+          (901, 1, 'Non Member', 'nm@matchpoint.test', '+31600000000', '1990-01-01', NOW(), NULL, NULL, NULL, 'x', 'confirmed', 'v', NOW(), 'v', NOW()),
+          (902, 1, 'Member', 'm@matchpoint.test', '+31600000000', '1990-01-01', NOW(), '12345678', NULL, NULL, 'x', 'confirmed', 'v', NOW(), 'v', NOW()),
+          (903, 1, 'Staff Added', 'sa@matchpoint.test', '+31600000000', '1990-01-01', NOW(), NULL, '7', '7', 'x', 'confirmed', 'v', NOW(), 'v', NOW());
+        INSERT INTO audit_log (tournament_id, user_id, action, entity_type, entity_id, created_at) VALUES (1, 90, 'player.created_manually', 'player', 903, '2026-11-01 10:00:00');`);
+      const applied = php(...db, "bin/migrate.php");
+      assert.equal(applied.status, 0, applied.output);
+      assert.match(applied.output, /toegepast\s+014_crm_consistency/);
+      const rows =
+        sqlRoot(`SELECT CONCAT(id, ':', no_association_membership, ':', COALESCE(privacy_accepted_at, 'none'), ':', COALESCE(added_by_user_id, 'none'), ':', COALESCE(added_by_staff_at, 'none'))
+        FROM matchpoint_backfill.players WHERE id IN (901, 902, 903) ORDER BY id`).split("\n");
+      assert.match(rows[0], /^901:1:\d{4}-/);
+      assert.match(rows[1], /^902:0:\d{4}-/);
+      assert.equal(rows[2], "903:0:none:90:2026-11-01 10:00:00");
+      sqlRoot("DROP DATABASE matchpoint_backfill");
+    });
+
     await t.test("bracket: publishes, advances byes and winners", async () => {
       sql("DELETE FROM rate_limits");
       const players = setUpBracketEdition();

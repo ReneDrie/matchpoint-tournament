@@ -130,7 +130,11 @@ export function Sponsors({
                             {sponsor.is_active ? sponsor.tier_name : "Inactief"}
                           </span>
                           <h3>{sponsor.name}</h3>
-                          <small>{money(Number(sponsor.package_cost_cents))} · eenmalig</small>
+                          <small>
+                            {money(Number(sponsor.invoice_cents))} · eenmalig
+                            {Number(sponsor.invoice_cents) !== Number(sponsor.package_cost_cents) &&
+                              ` (pakket ${money(Number(sponsor.package_cost_cents))})`}
+                          </small>
                           {sponsor.website_url && (
                             <a href={sponsor.website_url} target="_blank" rel="noreferrer">
                               Website openen ↗
