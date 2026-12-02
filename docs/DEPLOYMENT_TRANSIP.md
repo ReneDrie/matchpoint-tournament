@@ -110,7 +110,19 @@ PHP en MySQL rekenen allebei in UTC: PHP via `bootstrap.php`, MySQL via de sessi
 
 ## Geplande taken (cron)
 
-Er zijn nog geen geplande taken. De changes `scheduled-maintenance`, `email-delivery-queue` en `privacy-retention` voegen scripts in `bin/` toe; die komen dan hier te staan met hun cronregel.
+Stel in het TransIP-controlepaneel (Cronjobs) deze taak in, zo vaak als het pakket toestaat; elke 5 minuten is het doel:
+
+```text
+*/5 * * * * php ~/matchpoint/bin/maintenance.php >> ~/matchpoint/logs/maintenance.log 2>&1
+```
+
+`bin/maintenance.php` controleert open Mollie-betalingen (een gemiste webhook wordt zo alsnog bevestigd), sluit vastgelopen reserveringen, laat wachtlijstuitnodigingen na 48 uur verlopen en verwijdert uploads waar niets meer naar verwijst (pas na 24 uur). Iedere run schrijft één regel naar het cronlog en alleen bij wijzigingen een regel in de auditlog. Twee runs tegelijk kan niet: de tweede stopt meteen.
+
+- Zet `UPLOADS_DIR` in `~/matchpoint/.env` op de uploadmap in `public_html` (bijvoorbeeld `/home/<gebruiker>/domains/<domein>/public_html/tournament/api/uploads`); anders vindt de opruimstap de uploads niet.
+- Proberen zonder iets te wijzigen: `php ~/matchpoint/bin/maintenance.php --dry-run`. Eén stap: `--only=payments|reservations|waitlist|uploads`.
+- Werkt cron alleen per uur, dan klopt alles nog steeds; alleen de vertraging wordt groter.
+
+De changes `email-delivery-queue` en `privacy-retention` voegen later hun eigen stappen of scripts toe.
 
 ## Nog te bevestigen op TransIP
 

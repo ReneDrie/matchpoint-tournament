@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
@@ -297,9 +297,23 @@ async function request(path, { method = "GET", cookie, csrf, json, form, headers
     headers["Content-Type"] = "application/x-www-form-urlencoded";
     body = new URLSearchParams(form);
   }
-  const response = await fetch(`${apiUrl}${path}`, { method, headers, body, redirect: "manual" });
+  const response = await fetchWithReconnect(`${apiUrl}${path}`, { method, headers, body, redirect: "manual" });
   const payload = await response.json();
   return { response, payload };
+}
+
+/**
+ * fetch, retried once when a kept-alive connection was closed by Apache at the moment it was
+ * reused ("other side closed"). The request never reached the API in that case, so a retry is
+ * safe; it happens after tests that spend seconds outside HTTP (docker exec).
+ */
+async function fetchWithReconnect(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (error) {
+    if (error?.cause?.code !== "UND_ERR_SOCKET") throw error;
+    return fetch(url, options);
+  }
 }
 
 function sessionCookie(response) {
@@ -2079,6 +2093,228 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
         "DELETE FROM payments WHERE player_id IN (SELECT id FROM players WHERE email = 'logged-person@matchpoint.test')",
       );
       sql("DELETE FROM players WHERE email = 'logged-person@matchpoint.test'");
+    });
+
+    // ---------- scheduled maintenance (bin/maintenance.php) ----------
+    const maintenance = (...args) => php("api-test", "php", "bin/maintenance.php", ...args);
+    const maintenanceRuns = () => Number(sql("SELECT COUNT(*) FROM audit_log WHERE action = 'maintenance.run'"));
+
+    await t.test("maintenance: a missed webhook is confirmed once, an abandoned checkout expires", async () => {
+      sql("DELETE FROM rate_limits");
+      setFakeMollie({ get_status: "open" });
+      const paid = await register("missed-webhook@matchpoint.test");
+      const abandoned = await register("left-checkout@matchpoint.test");
+      assert.equal(paid.response.status, 201, JSON.stringify(paid.payload));
+      assert.equal(abandoned.response.status, 201, JSON.stringify(abandoned.payload));
+      const paidId = checkoutParts(paid.payload.checkout_url).paymentId;
+      const abandonedId = checkoutParts(abandoned.payload.checkout_url).paymentId;
+
+      // Mollie: the first was paid (the webhook never came), the second expired after 15 minutes.
+      setFakeMollie({ statuses: { [paidId]: "paid", [abandonedId]: "expired" } });
+      // Not yet 10 minutes old: the job leaves them alone.
+      const early = maintenance("--only=payments");
+      assert.equal(early.status, 0, early.output);
+      assert.match(early.output, /payments\(checked=0 /);
+
+      // 20 minutes later.
+      sql(
+        `UPDATE payments SET created_at = created_at - INTERVAL 20 MINUTE WHERE provider_payment_id IN ('${paidId}', '${abandonedId}')`,
+      );
+      sql(`UPDATE players SET payment_reservation_expires_at = payment_reservation_expires_at - INTERVAL 20 MINUTE
+        WHERE email IN ('missed-webhook@matchpoint.test', 'left-checkout@matchpoint.test')`);
+      const run = maintenance("--only=payments");
+      assert.equal(run.status, 0, run.output);
+      assert.match(run.output, /confirmed=1 .*expired=1/);
+      assert.doesNotMatch(run.output, /@/);
+      assert.equal(
+        sql("SELECT registration_status FROM players WHERE email = 'missed-webhook@matchpoint.test'"),
+        "confirmed",
+      );
+      assert.equal(
+        sql("SELECT registration_status FROM players WHERE email = 'left-checkout@matchpoint.test'"),
+        "expired",
+      );
+      const confirmations = () =>
+        outbox().filter(
+          (mail) => mail.message_type === "payment_confirmation" && mail.recipient === "missed-webhook@matchpoint.test",
+        ).length;
+      assert.equal(confirmations(), 1);
+      // The abandoned registration no longer holds a seat (counted as in occupiedRegistrationSpots).
+      assert.equal(
+        sql(`SELECT COUNT(*) FROM players WHERE email = 'left-checkout@matchpoint.test'
+          AND (registration_status = 'confirmed' OR (registration_status = 'payment_pending' AND payment_reservation_expires_at > UTC_TIMESTAMP()))`),
+        "0",
+      );
+
+      // A second run changes nothing: still one email, and no audit entry for an empty run.
+      const runsBefore = maintenanceRuns();
+      const again = maintenance("--only=payments");
+      assert.equal(again.status, 0, again.output);
+      assert.equal(confirmations(), 1);
+      assert.equal(maintenanceRuns(), runsBefore);
+      const audit = JSON.parse(
+        sql("SELECT payload_json FROM audit_log WHERE action = 'maintenance.run' ORDER BY id DESC LIMIT 1"),
+      );
+      assert.equal(audit.payments.confirmed, 1);
+      assert.doesNotMatch(JSON.stringify(audit), /@/);
+
+      sql(
+        "DELETE FROM payments WHERE player_id IN (SELECT id FROM players WHERE email IN ('missed-webhook@matchpoint.test', 'left-checkout@matchpoint.test'))",
+      );
+      sql("DELETE FROM players WHERE email IN ('missed-webhook@matchpoint.test', 'left-checkout@matchpoint.test')");
+      setFakeMollie({});
+    });
+
+    await t.test("maintenance: a reservation that never reached Mollie is closed", async () => {
+      sql("DELETE FROM rate_limits");
+      const stalled = await register("stalled@matchpoint.test");
+      assert.equal(stalled.response.status, 201);
+      // As if the request died after reserving the seat and before Mollie answered.
+      sql(`UPDATE payments SET provider_payment_id = NULL, checkout_url = NULL, status = 'creating'
+        WHERE player_id = (SELECT id FROM players WHERE email = 'stalled@matchpoint.test')`);
+      const playerFilter = "(SELECT id FROM players WHERE email = 'stalled@matchpoint.test')";
+      // Still reserved: left alone.
+      assert.match(maintenance("--only=reservations").output, /reservations\(expired=0\)/);
+      sql(
+        "UPDATE players SET payment_reservation_expires_at = payment_reservation_expires_at - INTERVAL 20 MINUTE WHERE email = 'stalled@matchpoint.test'",
+      );
+      const run = maintenance("--only=reservations");
+      assert.match(run.output, /reservations\(expired=1\)/);
+      assert.equal(sql("SELECT registration_status FROM players WHERE email = 'stalled@matchpoint.test'"), "expired");
+      assert.equal(sql(`SELECT status FROM payments WHERE player_id = ${playerFilter}`), "failed");
+      sql(`DELETE FROM payments WHERE player_id = ${playerFilter}`);
+      sql("DELETE FROM players WHERE email = 'stalled@matchpoint.test'");
+    });
+
+    await t.test(
+      "maintenance: waitlist invitations expire after 48 hours, reading the waitlist changes nothing",
+      async () => {
+        sql("DELETE FROM rate_limits");
+        sql(`INSERT INTO waitlist_entries (tournament_id, name, email, position, status, invitation_token_hash, invited_at, invitation_expires_at)
+        VALUES (1, 'Late Invitee', 'late-invitee@matchpoint.test', 900, 'invited', SHA2('late', 256),
+                UTC_TIMESTAMP() - INTERVAL 49 HOUR, UTC_TIMESTAMP() - INTERVAL 1 HOUR)`);
+        const admin = await login(adminCredentials);
+        const list = await request("/api/admin/waitlist?tournament_id=1", { cookie: admin.cookie });
+        assert.equal(
+          list.payload.entries.find((entry) => entry.email === "late-invitee@matchpoint.test").status,
+          "expired",
+        );
+        assert.equal(
+          sql("SELECT status FROM waitlist_entries WHERE email = 'late-invitee@matchpoint.test'"),
+          "invited",
+        );
+
+        const dry = maintenance("--only=waitlist", "--dry-run");
+        assert.match(dry.output, /dry-run waitlist\(expired=1\)/);
+        assert.equal(
+          sql("SELECT status FROM waitlist_entries WHERE email = 'late-invitee@matchpoint.test'"),
+          "invited",
+        );
+        const run = maintenance("--only=waitlist");
+        assert.match(run.output, /waitlist\(expired=1\)/);
+        assert.equal(
+          sql(
+            "SELECT CONCAT(status, ':', COALESCE(invitation_token_hash, 'none')) FROM waitlist_entries WHERE email = 'late-invitee@matchpoint.test'",
+          ),
+          "expired:none",
+        );
+        sql("DELETE FROM waitlist_entries WHERE email = 'late-invitee@matchpoint.test'");
+      },
+    );
+
+    await t.test("maintenance: unreferenced uploads older than 24 hours are removed", async () => {
+      sql(
+        "INSERT INTO sponsors (tournament_id, tier_id, name, logo_path) SELECT 1, MIN(id), 'Upload Sponsor', '/uploads/sponsors/referenced.svg' FROM sponsor_tiers WHERE tournament_id = 1",
+      );
+      compose(
+        "exec",
+        "-T",
+        "api-test",
+        "sh",
+        "-c",
+        [
+          "cd public/uploads",
+          "printf x > sponsors/referenced.svg && touch -d '2 days ago' sponsors/referenced.svg",
+          "printf x > sponsors/orphan.svg && touch -d '2 days ago' sponsors/orphan.svg",
+          "printf x > presentation/fresh.jpg",
+        ].join(" && "),
+      );
+      const dry = maintenance("--only=uploads", "--dry-run");
+      assert.match(dry.output, /uploads\(removed=0 unreferenced=1/);
+      assert.match(compose("exec", "-T", "api-test", "ls", "public/uploads/sponsors"), /orphan\.svg/);
+
+      const run = maintenance("--only=uploads");
+      assert.match(run.output, /uploads\(removed=1 /);
+      const sponsors = compose("exec", "-T", "api-test", "ls", "-a", "public/uploads/sponsors");
+      assert.doesNotMatch(sponsors, /orphan\.svg/);
+      assert.match(sponsors, /referenced\.svg/);
+      assert.match(compose("exec", "-T", "api-test", "ls", "public/uploads/presentation"), /fresh\.jpg/);
+      assert.match(compose("exec", "-T", "api-test", "ls", "-a", "public/uploads"), /\.htaccess/);
+
+      compose(
+        "exec",
+        "-T",
+        "api-test",
+        "rm",
+        "-f",
+        "public/uploads/sponsors/referenced.svg",
+        "public/uploads/presentation/fresh.jpg",
+      );
+      sql("DELETE FROM sponsors WHERE name = 'Upload Sponsor'");
+    });
+
+    await t.test("maintenance: a second run exits while the first holds the lock", async () => {
+      // Hold the job's lock from another connection for a few seconds.
+      const holder = spawn(
+        "docker",
+        [
+          "compose",
+          "-p",
+          project,
+          "-f",
+          composeFile,
+          "exec",
+          "-T",
+          "database-test",
+          "mysql",
+          "-umatchpoint_test",
+          "-pmatchpoint_test",
+          "matchpoint_test",
+          "-N",
+          "-e",
+          "SELECT GET_LOCK('mpt-maintenance:matchpoint_test', 0), SLEEP(8)",
+        ],
+        { cwd: new URL("../..", import.meta.url), stdio: "ignore" },
+      );
+      try {
+        let locked = false;
+        for (let attempt = 0; attempt < 30 && !locked; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          locked = sql("SELECT IS_USED_LOCK('mpt-maintenance:matchpoint_test') IS NOT NULL") === "1";
+        }
+        assert.ok(locked, "lock held by the other connection");
+        const second = maintenance();
+        assert.equal(second.status, 3, second.output);
+        assert.match(second.output, /another run is still busy/);
+      } finally {
+        holder.kill();
+        await new Promise((resolve) => holder.once("exit", resolve));
+      }
+      // Free again: a full run works and, with nothing to do, writes no audit entry.
+      for (
+        let attempt = 0;
+        attempt < 40 && sql("SELECT IS_FREE_LOCK('mpt-maintenance:matchpoint_test')") !== "1";
+        attempt++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      const full = maintenance();
+      assert.equal(full.status, 0, full.output);
+      assert.match(full.output, /payments\(.*\) reservations\(.*\) waitlist\(.*\) uploads\(.*\) ms=\d+/);
+      // The run above settled whatever earlier tests left; the next one has nothing to do.
+      const runsBefore = maintenanceRuns();
+      assert.equal(maintenance().status, 0);
+      assert.equal(maintenanceRuns(), runsBefore);
     });
 
     await t.test("requires CSRF for logout and revokes the session", async () => {

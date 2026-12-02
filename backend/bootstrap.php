@@ -11,6 +11,9 @@ require __DIR__ . '/vendor/autoload.php';
 
 Env::load(__DIR__ . '/.env');
 
+// Shared registration, payment and mail functions (API and CLI).
+require_once __DIR__ . '/src/functions.php';
+
 // Every stored and compared timestamp is UTC, in PHP and in MySQL (see Database::connect).
 // Tournament-local time is only used for display and for the age and deadline rules.
 date_default_timezone_set('UTC');
