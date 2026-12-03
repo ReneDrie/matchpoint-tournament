@@ -7,6 +7,15 @@ import test from "node:test";
 const basePath = "/tournament";
 const outDir = new URL("../out/", import.meta.url);
 
+/** The API router plus the shared functions it loads (backend/src/functions.php). */
+async function readBackendSource() {
+  const [router, shared] = await Promise.all([
+    readFile(new URL("../backend/public/index.php", import.meta.url), "utf8"),
+    readFile(new URL("../backend/src/functions.php", import.meta.url), "utf8"),
+  ]);
+  return `${router}\n${shared}`;
+}
+
 async function render(pathname = "/") {
   const route = pathname.split("?")[0].replace(/^\/+|\/+$/g, "");
   try {
@@ -135,7 +144,7 @@ test("all management URLs can be loaded directly", async () => {
 
 test("keeps the audit log administrator-only, filtered and paginated", async () => {
   const [router, hooks, navigation] = await Promise.all([
-    readFile(new URL("../backend/public/index.php", import.meta.url), "utf8"),
+    readBackendSource(),
     readFile(new URL("../app/components/AuditLog/AuditLog.hooks.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/components/Navigation/Navigation.tsx", import.meta.url), "utf8"),
   ]);
@@ -155,7 +164,7 @@ test("keeps the audit log administrator-only, filtered and paginated", async () 
 
 test("keeps staff password recovery single-use and enumeration-safe", async () => {
   const [router, schema, hooks] = await Promise.all([
-    readFile(new URL("../backend/public/index.php", import.meta.url), "utf8"),
+    readBackendSource(),
     readFile(new URL("../backend/database/schema.sql", import.meta.url), "utf8"),
     readFile(new URL("../app/components/PasswordReset/PasswordReset.hooks.ts", import.meta.url), "utf8"),
   ]);
@@ -208,7 +217,7 @@ test("pre-renders the public tournament page", async () => {
 test("keeps secure player links single-use and enumeration-safe", async () => {
   const [auth, router, hooks] = await Promise.all([
     readFile(new URL("../backend/src/Auth.php", import.meta.url), "utf8"),
-    readFile(new URL("../backend/public/index.php", import.meta.url), "utf8"),
+    readBackendSource(),
     readFile(new URL("../app/components/PlayerSelfService/PlayerSelfService.hooks.ts", import.meta.url), "utf8"),
   ]);
   assert.match(auth, /UPDATE player_access_tokens SET used_at = NOW\(\).*player_id = \?.*purpose = \?/s);
@@ -268,7 +277,7 @@ test("keeps registration configuration and validation wired to the API", async (
     readFile(new URL("../app/components/Communications/Communications.hooks.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/components/PublicTournament/PublicTournament.hooks.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/components/Modal/Modal.hooks.ts", import.meta.url), "utf8"),
-    readFile(new URL("../backend/public/index.php", import.meta.url), "utf8"),
+    readBackendSource(),
     readFile(new URL("../backend/database/schema.sql", import.meta.url), "utf8"),
   ]);
 

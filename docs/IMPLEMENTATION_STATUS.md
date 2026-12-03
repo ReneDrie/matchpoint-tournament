@@ -6,7 +6,7 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Hostweergave bestand tegen wegvallende wifi (OpenSpec-change `host-view-resilience`)
+**Laatste afgeronde feature:** Geplande onderhoudstaak (OpenSpec-change `scheduled-maintenance`)
 
 ## Statuslegenda
 
@@ -16,9 +16,9 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 ## Huidige volgende stap
 
-### `scheduled-maintenance`, en staging op TransIP zodra de gegevens er zijn
+### `fix-crm-consistency`, `improve-schedule-planning` en `email-delivery-queue`, en staging op TransIP zodra de gegevens er zijn
 
-CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `scheduled-maintenance`. Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
+CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). `bin/maintenance.php` doet het achtergrondwerk via cron (`scheduled-maintenance`). De volgende changes in `docs/OPENSPEC_GAP_ANALYSIS.md` zijn `fix-crm-consistency`, `improve-schedule-planning` en `email-delivery-queue`. Stel op staging de cronjob in (`docs/DEPLOYMENT_TRANSIP.md`). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
 
 ## 0. Technische basis en beheerinterface
 
@@ -67,7 +67,7 @@ CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek e
 - ✅ Spotify-zoekresultaten suggereren, gekozen track opslaan en veilig terugvallen op vrije tekst.
 - ✅ Wachtwoord vergeten/herstellen voor staff met enumeratiebestendige aanvraag, eenmalige link en sessie-intrekking.
 - ⬜ Meerdere edities: er is nog geen manier om een editie aan te maken, beheerroutes vallen terug op editie 1 en de privacy- en voorwaardenversie staan op `draft-1` (`tournament-editions`).
-- ⬜ Achtergrondtaken: gemiste Mollie-webhooks, verlopen reserveringen en wachtlijstuitnodigingen worden pas bijgewerkt als iemand de pagina opent (`scheduled-maintenance`).
+- ✅ Achtergrondtaak `bin/maintenance.php` (cron, elke 5 minuten): controleert betalingen die langer dan 10 minuten open staan bij Mollie (gemiste webhook → één bevestiging en één mail), sluit vastgelopen reserveringen, laat wachtlijstuitnodigingen na 48 uur verlopen en ruimt uploads zonder verwijzing op na 24 uur. Het wachtlijstoverzicht verandert zelf geen gegevens meer. Terugbetalingen volgen met `mollie-refunds`.
 
 Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired` en `refund_required`, betaalvelden (`idempotency_key`, `checkout_url`, `last_checked_at`) en de unieke sleutel op actieve inschrijvingen toe. `010_staff_password_resets.sql` voegt reset-tokens en het e-mailberichttype voor staff-wachtwoordherstel toe. `011_email_log_hardening.sql` maakt `email_messages.message_type` een VARCHAR(40) en verwijdert eerder gelogde links onomkeerbaar uit `metadata_json`; deze migratie moet ook op de lokale ontwikkeldatabase worden toegepast.
 
@@ -234,8 +234,7 @@ Gearchiveerd op 30 november 2026, met hun eisen overgenomen in `openspec/specs/`
 
 In de aanbevolen volgorde (`docs/OPENSPEC_GAP_ANALYSIS.md`):
 
-1. `scheduled-maintenance`
-2. `fix-crm-consistency`, `improve-schedule-planning`, `email-delivery-queue`
-3. `privacy-retention`, `mollie-refunds`, `tournament-editions` (wachten deels op de productiegegevens hierboven)
+1. `fix-crm-consistency`, `improve-schedule-planning`, `email-delivery-queue`
+2. `privacy-retention`, `mollie-refunds`, `tournament-editions` (wachten deels op de productiegegevens hierboven)
 
 Nog open in afgeronde changes: `transip-static-deployment` taak 4.3 (staging op TransIP) en in `production-operations` de proefronde, de stagingchecklist en de review van dit document.

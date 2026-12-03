@@ -7,7 +7,8 @@ require dirname(__DIR__) . '/backend/src/Mail.php';
 
 use Matchpoint\Mail;
 
-$source = file_get_contents($argv[1] ?? dirname(__DIR__) . '/backend/public/index.php');
+// The router and the shared functions both send mail.
+$source = isset($argv[1]) ? file_get_contents($argv[1]) : file_get_contents(dirname(__DIR__) . '/backend/public/index.php') . file_get_contents(dirname(__DIR__) . '/backend/src/functions.php');
 $calls = preg_match_all('/(?<!function )sendTransactionalEmail\(/', $source);
 preg_match_all("/(?<!function )sendTransactionalEmail\(.*?, '([a-z_]+)',/", $source, $matches);
 $types = $matches[1];
