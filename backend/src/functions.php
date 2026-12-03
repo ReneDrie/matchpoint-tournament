@@ -146,3 +146,47 @@ function reconcileMolliePayment(PDO $db, object $payment, int $paymentRowId): ?s
     }
     return $outcome;
 }
+
+/**
+ * Public seats still free in an edition: capacity minus confirmed players, live payment
+ * reservations, open waitlist invitations and unused sponsor allowance. One rule for public
+ * registration, manual adds and reactivation. Call it inside a transaction that locks the
+ * edition row (`SELECT … FROM tournaments … FOR UPDATE`), so two requests cannot both take the
+ * last seat. `$excludePlayerId` leaves that player's own seat out (for a player who already holds
+ * a live reservation and is now being confirmed).
+ */
+function availableSeats(PDO $db, int $tournamentId, ?int $excludePlayerId = null): int
+{
+    $capacity = $db->prepare('SELECT capacity FROM tournaments WHERE id = ?');
+    $capacity->execute([$tournamentId]);
+    $occupied = occupiedRegistrationSpots($db, $tournamentId) + reservedSponsorSpots($db, $tournamentId);
+    if ($excludePlayerId !== null) {
+        $holds = $db->prepare(
+            "SELECT COUNT(*) FROM players WHERE id = ? AND tournament_id = ?
+               AND (registration_status = 'confirmed' OR (registration_status = 'payment_pending' AND payment_reservation_expires_at > NOW()))"
+        );
+        $holds->execute([$excludePlayerId, $tournamentId]);
+        $occupied -= (int)$holds->fetchColumn();
+    }
+    return max(0, (int)$capacity->fetchColumn() - $occupied);
+}
+
+/**
+ * The playing-strength rule for every path that saves a player (registration, staff add and
+ * edit, self-service): a KNLTB number, or both strengths, or the declaration of no tennis
+ * association membership. Returns the error message, or null when the data qualifies.
+ */
+function playingQualificationError(array $data, bool $noMembership): ?string
+{
+    $filled = static fn(string $field): bool => trim((string)($data[$field] ?? '')) !== '';
+    if ($noMembership || $filled('knltb_number') || ($filled('singles_rating') && $filled('doubles_rating'))) return null;
+    return 'Vul een KNLTB bondsnummer in, beide speelsterktes, of geef aan dat je geen lid bent van de tennisbond.';
+}
+
+/** The no-membership declaration from a request, or the stored value when the request leaves it out. */
+function noMembershipDeclared(array $data, bool $stored = false): bool
+{
+    return array_key_exists('no_tennis_association_membership', $data)
+        ? (bool)$data['no_tennis_association_membership']
+        : $stored;
+}

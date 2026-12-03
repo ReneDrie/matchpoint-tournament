@@ -1,5 +1,12 @@
-import { PlayerTable } from "../Players/PlayerTable";
-import type { ListedPlayer, Navigate, TournamentConfig } from "../shared/types";
+import { roundLabel } from "../Matches/Matches.hooks";
+import { API_URL } from "../shared/config";
+import type { ListedPlayer, Navigate, OverviewData, TournamentConfig } from "../shared/types";
+import { usePolledResource } from "../shared/usePolledResource";
+
+/** Stored times are UTC; show them in local time. */
+function localTime(value: string) {
+  return new Date(`${value.replace(" ", "T")}Z`).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+}
 
 function Stat({
   value,
@@ -50,6 +57,19 @@ export function Overview({
         year: "numeric",
       })
     : "26 juni 2027";
+  const overview = usePolledResource<OverviewData>(
+    `${API_URL}/api/admin/overview?tournament_id=${tournament?.id ?? 1}`,
+    {
+      credentials: "include",
+      errorMessage: "Het overzicht kon niet worden geladen.",
+    },
+  );
+  const matches = overview.data?.matches;
+  const played = matches?.completed ?? 0;
+  const total = matches && matches.total > 0 ? matches.total : capacity - 1;
+  const rounds = matches && matches.round_count > 0 ? matches.round_count : roundCount;
+  const currentRound =
+    matches?.current_round ?? (matches && matches.total > 0 && played === matches.total ? rounds : 1);
   const firstRoundMatches = capacity / 2;
   return (
     <>
@@ -89,31 +109,54 @@ export function Overview({
             </div>
             <button onClick={() => setView("matches")}>Alle wedstrijden →</button>
           </div>
-          <div className="empty-state">
-            <strong>Nog geen wedstrijden gepland</strong>
-            <span>Wedstrijden verschijnen hier nadat de handmatige loting is ingevuld.</span>
-          </div>
+          {overview.data && overview.data.upcoming.length > 0 ? (
+            <ol className="overview-upcoming">
+              {overview.data.upcoming.map((match) => (
+                <li key={match.id}>
+                  <time>{localTime(match.scheduled_at)}</time>
+                  <span>
+                    <strong>
+                      {match.player_one_name ?? "Nog onbekend"} – {match.player_two_name ?? "nog onbekend"}
+                    </strong>
+                    <br />
+                    <small>
+                      {roundLabel(match.round_number, rounds)} · W{match.bracket_position}
+                    </small>
+                  </span>
+                  <small>{match.court_name ?? "Baan volgt"}</small>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <div className="empty-state">
+              <strong>Nog geen wedstrijden gepland</strong>
+              <span>Wedstrijden verschijnen hier zodra de loting is gepubliceerd en de planning is gemaakt.</span>
+            </div>
+          )}
         </div>
         <div className="panel progress">
           <div className="panel-title">
             <div>
               <p>TOERNOOI VOORTGANG</p>
-              <h2>{roundCount} rondes naar de winnaar</h2>
+              <h2>{rounds} rondes naar de winnaar</h2>
             </div>
           </div>
           <div className="rounds">
-            {Array.from({ length: roundCount }, (_, index) => (
-              <span key={index} className={index === 0 ? "current" : ""} />
+            {Array.from({ length: rounds }, (_, index) => (
+              <span
+                key={index}
+                className={index + 1 < currentRound ? "done" : index + 1 === currentRound ? "current" : ""}
+              />
             ))}
           </div>
           <div className="round-labels">
-            <strong>Ronde 1</strong>
+            <strong>{roundLabel(currentRound, rounds)}</strong>
             <span>Finale</span>
           </div>
           <div className="progress-big">
-            <strong>0</strong>
+            <strong>{played}</strong>
             <span>
-              van {capacity - 1}
+              van {total}
               <br />
               wedstrijden gespeeld
             </span>
@@ -131,7 +174,32 @@ export function Overview({
           </div>
           <button onClick={() => setView("players")}>Alle deelnemers →</button>
         </div>
-        <PlayerTable rows={players} compact />
+        {overview.data && overview.data.latest_registrations.length > 0 ? (
+          <ol className="overview-latest">
+            {overview.data.latest_registrations.map((player) => (
+              <li key={player.id}>
+                <span>
+                  <strong>{player.name}</strong>
+                  {player.player_number ? <small> · #{player.player_number}</small> : null}
+                </span>
+                <small>
+                  {player.registration_status === "confirmed" ? "Betaald" : "Betaling open"} ·{" "}
+                  {new Date(`${player.created_at.replace(" ", "T")}Z`).toLocaleString("nl-NL", {
+                    day: "numeric",
+                    month: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </small>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <div className="empty-state">
+            <strong>Nog geen deelnemers</strong>
+            <span>Nieuwe inschrijvingen verschijnen hier automatisch.</span>
+          </div>
+        )}
       </section>
     </>
   );

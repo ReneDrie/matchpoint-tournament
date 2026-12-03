@@ -20,7 +20,7 @@ export function ManualPlayerModal({
   saved: () => Promise<void>;
 }) {
   useModalDismiss(close);
-  const { form, update, busy, error, complete, submit } = usePlayerForm({
+  const { form, update, noMembership, setNoMembership, busy, error, complete, submit } = usePlayerForm({
     user,
     sponsors,
     initialSponsorId,
@@ -88,6 +88,10 @@ export function ManualPlayerModal({
               <input value={form.doubles_rating} onChange={(event) => update("doubles_rating", event.target.value)} />
             </label>
           </div>
+          <label className="modal-wide modal-checkbox">
+            <input type="checkbox" checked={noMembership} onChange={(event) => setNoMembership(event.target.checked)} />
+            Geen lid van de tennisbond (dan zijn bondsnummer en speelsterktes niet nodig)
+          </label>
           <label className="modal-wide">
             Opkomstnummer
             <input
@@ -125,7 +129,16 @@ export function ManualPlayerModal({
             </label>
           )}
         </div>
-        <p className="hint">KNLTB bondsnummer óf zowel enkel- als dubbelsterkte is verplicht.</p>
+        <p className="hint">
+          Een KNLTB bondsnummer, beide speelsterktes, of “geen lid van de tennisbond” is verplicht.
+        </p>
+        <p className="modal-consent-note">
+          {player?.added_by_staff_at
+            ? `Toegevoegd door ${player.added_by_name ?? "de organisatie"} op ${new Date(`${player.added_by_staff_at.replace(" ", "T")}Z`).toLocaleDateString("nl-NL")}. De speler heeft de privacyverklaring en voorwaarden niet zelf geaccepteerd; die zijn per e-mail toegestuurd.`
+            : player
+              ? `Privacyverklaring (${player.privacy_version}) en voorwaarden (${player.terms_version}) zelf geaccepteerd bij inschrijving.`
+              : "De speler accepteert hiermee niets: na het toevoegen krijgt de speler de privacyverklaring en voorwaarden per e-mail, met een link om de gegevens te bekijken."}
+        </p>
         {error && <p className="form-error">{error}</p>}
         <div className="modal-actions">
           <button type="button" className="secondary" onClick={close}>

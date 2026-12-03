@@ -669,6 +669,71 @@ function presentationSlidesPayload(PDO $db, int $tournamentId, bool $activeOnly 
     }, $statement->fetchAll());
 }
 
+/**
+ * Tells a player that staff added them: which edition, the privacy statement and terms that apply
+ * (links from PRIVACY_URL and TERMS_URL when configured) and a manage link. Staff never accept
+ * these on the player's behalf.
+ */
+function sendStaffAddedNotice(PDO $db, int $playerId, int $userId): string
+{
+    $statement = $db->prepare(
+        'SELECT p.name, p.email, p.tournament_id, p.privacy_version, p.terms_version, t.name AS tournament_name
+         FROM players p JOIN tournaments t ON t.id = p.tournament_id WHERE p.id = ? LIMIT 1'
+    );
+    $statement->execute([$playerId]);
+    $player = $statement->fetch();
+    $link = static function (string $variable, string $label, string $version): string {
+        $url = trim((string)getenv($variable));
+        $text = htmlspecialchars("{$label} (versie {$version})");
+        return preg_match('#^https?://#i', $url) ? '<a href="' . htmlspecialchars($url) . '">' . $text . '</a>' : $text;
+    };
+    $manageUrl = Urls::frontend('/mijn-inschrijving?token=' . Auth::issuePlayerToken($db, $playerId));
+    $html = '<h1>Je staat ingeschreven</h1>'
+        . '<p>Hallo ' . htmlspecialchars((string)$player['name']) . ', de organisatie heeft je ingeschreven voor ' . htmlspecialchars((string)$player['tournament_name']) . '.</p>'
+        . '<p>Op je deelname zijn de ' . $link('PRIVACY_URL', 'privacyverklaring', (string)$player['privacy_version'])
+        . ' en de ' . $link('TERMS_URL', 'toernooivoorwaarden', (string)$player['terms_version']) . ' van toepassing. Heb je daar vragen over, of wil je niet meedoen? Neem dan contact op met de organisatie.</p>'
+        . '<p><a href="' . htmlspecialchars($manageUrl) . '">Bekijk of wijzig je gegevens</a></p>'
+        . '<p>Deze persoonlijke link is eenmalig te gebruiken en 30 minuten geldig. Daarna kun je op de inschrijfpagina een nieuwe link aanvragen.</p>';
+    return sendTransactionalEmail($db, (int)$player['tournament_id'], $userId, 'staff_added_notice', (string)$player['email'], 'Je bent ingeschreven voor ' . $player['tournament_name'], $html, ['player_id' => $playerId]);
+}
+
+/** A sponsor website: empty, or an http(s) URL. Anything else (such as `javascript:`) is a 422. */
+function sponsorWebsite(mixed $value): ?string
+{
+    $url = trim((string)($value ?? ''));
+    if ($url === '') return null;
+    $scheme = strtolower((string)parse_url($url, PHP_URL_SCHEME));
+    if (strlen($url) > 500 || !filter_var($url, FILTER_VALIDATE_URL) || !in_array($scheme, ['http', 'https'], true)) {
+        Http::json(['error' => 'Vul een geldig websiteadres in dat begint met https:// of http://.'], 422);
+    }
+    return $url;
+}
+
+/** Invoice amount in cents: empty means the package cost; otherwise 0 or more. */
+function sponsorInvoiceCents(mixed $value): ?int
+{
+    if ($value === null || $value === '') return null;
+    if (!is_numeric($value) || (int)$value < 0 || (int)$value > 100_000_000) Http::json(['error' => 'Vul een geldig factuurbedrag in.'], 422);
+    return (int)$value;
+}
+
+/**
+ * Sponsors whose confirmed players would exceed a lower allowance. Each row has the sponsor's
+ * name, its assigned confirmed players and the new limit.
+ */
+function sponsorsOverAllowance(PDO $db, string $where, array $parameters, string $newLimitSql): array
+{
+    $statement = $db->prepare(
+        "SELECT s.name, COUNT(p.id) AS assigned, {$newLimitSql} AS new_limit
+         FROM sponsors s JOIN sponsor_tiers st ON st.id = s.tier_id
+         LEFT JOIN players p ON p.sponsor_id = s.id AND p.registration_status = 'confirmed'
+         WHERE {$where} GROUP BY s.id, s.name, st.included_players, s.player_limit_override
+         HAVING assigned > new_limit"
+    );
+    $statement->execute($parameters);
+    return $statement->fetchAll();
+}
+
 function assertSponsorPlayerCapacity(PDO $db, int $sponsorId, int $tournamentId, ?int $excludePlayerId = null): void
 {
     $statement = $db->prepare(
@@ -1002,8 +1067,14 @@ try {
         $tournamentName = (string)($tournamentStatement->fetchColumn() ?: 'Matchpoint Tournament');
         $where = ["p.tournament_id = ?"];
         $parameters = [$tournamentId];
-        if ($playerIds !== []) { $where[] = 'p.id IN (' . implode(',', array_fill(0, count($playerIds), '?')) . ')'; $parameters = array_merge($parameters, $playerIds); }
-        elseif ($filter === 'checked_in') $where[] = 'p.checked_in_at IS NOT NULL';
+        if ($playerIds !== []) {
+            // Exactly the players the Administrator previewed, and only active registrations of this
+            // edition: a cancelled or hidden player in the selection is never mailed.
+            $where[] = 'p.id IN (' . implode(',', array_fill(0, count($playerIds), '?')) . ')';
+            $where[] = "p.registration_status IN ('confirmed','payment_pending')";
+            $parameters = array_merge($parameters, $playerIds);
+        }
+        elseif ($filter === 'checked_in') $where[] = "p.checked_in_at IS NOT NULL AND p.registration_status = 'confirmed'";
         elseif ($filter === 'all') $where[] = "p.registration_status IN ('confirmed','payment_pending')";
         else $where[] = "p.registration_status = 'confirmed'";
         $recipients = $db->prepare('SELECT p.id, p.name, p.email FROM players p WHERE ' . implode(' AND ', $where) . ' ORDER BY p.name');
@@ -1011,6 +1082,8 @@ try {
         $rows = $recipients->fetchAll();
         if ($rows === []) Http::json(['error' => 'Er zijn geen deelnemers binnen deze selectie.'], 422);
         if (count($rows) > 300) Http::json(['error' => 'Een verzending mag maximaal 300 ontvangers bevatten.'], 422);
+        // A preview returns the final number of recipients without sending, for the confirm dialog.
+        if (!empty($data['preview'])) Http::json(['recipients' => count($rows), 'preview' => true]);
         $counts = ['sent' => 0, 'queued' => 0, 'failed' => 0];
         foreach ($rows as $recipient) {
             $personalized = nl2br(htmlspecialchars(str_replace(['{naam}', '{toernooi}'], [$recipient['name'], $tournamentName], $body)));
@@ -1744,6 +1817,50 @@ try {
         Http::json(schedulePayload($db, $tournamentId));
     }
 
+    if ($method === 'GET' && $path === '/api/admin/overview') {
+        Auth::requireRole($db, ['administrator', 'host']);
+        $tournamentId = max(1, (int)($_GET['tournament_id'] ?? 1));
+        // Matches decided by a bye are not "played"; the total counts only real matches.
+        $progress = $db->prepare(
+            "SELECT COUNT(*) AS total,
+                    SUM(status = 'complete') AS completed,
+                    MAX(round_number) AS round_count,
+                    MIN(IF(status <> 'complete', round_number, NULL)) AS current_round
+             FROM matches WHERE tournament_id = ? AND (result_type IS NULL OR result_type <> 'bye')"
+        );
+        $progress->execute([$tournamentId]);
+        $counts = $progress->fetch();
+        $roundCount = $db->prepare('SELECT MAX(round_number) FROM matches WHERE tournament_id = ?');
+        $roundCount->execute([$tournamentId]);
+        $upcoming = $db->prepare(
+            "SELECT m.id, m.round_number, m.bracket_position, m.scheduled_at, c.name AS court_name,
+                    p1.name AS player_one_name, p1.player_number AS player_one_number,
+                    p2.name AS player_two_name, p2.player_number AS player_two_number
+             FROM matches m LEFT JOIN courts c ON c.id = m.court_id
+             LEFT JOIN players p1 ON p1.id = m.player_one_id LEFT JOIN players p2 ON p2.id = m.player_two_id
+             WHERE m.tournament_id = ? AND m.status <> 'complete' AND m.scheduled_at IS NOT NULL
+             ORDER BY m.scheduled_at, m.round_number, m.bracket_position LIMIT 5"
+        );
+        $upcoming->execute([$tournamentId]);
+        // Names only: the overview is also shown to Hosts.
+        $latest = $db->prepare(
+            "SELECT id, name, player_number, registration_status, created_at FROM players
+             WHERE tournament_id = ? AND registration_status IN ('confirmed','payment_pending')
+             ORDER BY created_at DESC, id DESC LIMIT 5"
+        );
+        $latest->execute([$tournamentId]);
+        Http::json([
+            'matches' => [
+                'total' => (int)$counts['total'],
+                'completed' => (int)$counts['completed'],
+                'round_count' => (int)$roundCount->fetchColumn(),
+                'current_round' => $counts['current_round'] !== null ? (int)$counts['current_round'] : null,
+            ],
+            'upcoming' => $upcoming->fetchAll(),
+            'latest_registrations' => $latest->fetchAll(),
+        ]);
+    }
+
     if ($method === 'GET' && $path === '/api/admin/players') {
         $user = Auth::requireRole($db, ['administrator', 'host']);
         $tournamentId = max(1, (int)($_GET['tournament_id'] ?? 1));
@@ -1778,32 +1895,40 @@ try {
         }
         $email = strtolower(trim((string)$data['email']));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul een geldig e-mailadres in.'], 422);
-        if (empty($data['knltb_number']) && (empty($data['singles_rating']) || empty($data['doubles_rating']))) {
-            Http::json(['error' => 'Vul een KNLTB bondsnummer in, of zowel enkel- als dubbelsterkte.'], 422);
-        }
-        $tournament = $db->prepare('SELECT id, starts_at, timezone, capacity, privacy_version, terms_version FROM tournaments WHERE id = ? LIMIT 1');
+        $noMembership = noMembershipDeclared($data);
+        if ($qualificationError = playingQualificationError($data, $noMembership)) Http::json(['error' => $qualificationError], 422);
+        $tournament = $db->prepare('SELECT id, name, starts_at, timezone, capacity, privacy_version, terms_version FROM tournaments WHERE id = ? LIMIT 1');
         $tournament->execute([$tournamentId]);
         $edition = $tournament->fetch();
         if (!$edition) Http::json(['error' => 'Toernooi niet gevonden.'], 404);
         $birthDate = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$data['date_of_birth']);
         $startDate = new DateTimeImmutable($edition['starts_at'], new DateTimeZone($edition['timezone']));
         if (!$birthDate || $birthDate->modify('+18 years') > $startDate) Http::json(['error' => 'De speler moet op de toernooidatum minimaal 18 jaar zijn.'], 422);
+        $sponsorId = !empty($data['sponsor_id']) ? (int)$data['sponsor_id'] : null;
+
+        // Same seat rule as public registration, counted under a lock on the edition.
+        $db->beginTransaction();
+        $db->prepare('SELECT id FROM tournaments WHERE id = ? FOR UPDATE')->execute([$tournamentId]);
         $duplicate = $db->prepare("SELECT id FROM players WHERE tournament_id = ? AND email = ? AND registration_status IN ('payment_pending','confirmed') LIMIT 1");
         $duplicate->execute([$tournamentId, $email]);
-        if ($duplicate->fetch()) Http::json(['error' => 'Er bestaat al een actieve deelnemer met dit e-mailadres.'], 409);
-        $count = $db->prepare("SELECT COUNT(*) FROM players WHERE tournament_id = ? AND registration_status = 'confirmed'");
-        $count->execute([$tournamentId]);
-        if ((int)$count->fetchColumn() >= (int)$edition['capacity']) Http::json(['error' => 'Het deelnemersveld is vol.'], 409);
-        $sponsorId = !empty($data['sponsor_id']) ? (int)$data['sponsor_id'] : null;
+        if ($duplicate->fetch()) {
+            $db->rollBack();
+            Http::json(['error' => 'Er bestaat al een actieve deelnemer met dit e-mailadres.'], 409);
+        }
         if ($sponsorId !== null) {
+            // A sponsor player takes one of the seats the sponsor's package already holds.
             assertSponsorPlayerCapacity($db, $sponsorId, $tournamentId);
+        } elseif (availableSeats($db, $tournamentId) < 1) {
+            $db->rollBack();
+            Http::json(['error' => 'Er is geen publieke plek vrij: alle plekken zijn bezet, gereserveerd voor een betaling of uitnodiging, of voor sponsors.'], 409);
         }
 
+        // Staff added this player: no acceptance is recorded on their behalf. They are told by email.
         $statement = $db->prepare(
             "INSERT INTO players (tournament_id, sponsor_id, name, email, phone, date_of_birth, age_verified_at, knltb_number,
-                singles_rating, doubles_rating, entrance_song_query, registration_status,
-                privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
-             VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, 'confirmed', ?, NOW(), ?, NOW())"
+                singles_rating, doubles_rating, no_association_membership, entrance_song_query, registration_status,
+                privacy_version, privacy_accepted_at, terms_version, terms_accepted_at, added_by_user_id, added_by_staff_at)
+             VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, 'confirmed', ?, NULL, ?, NULL, ?, NOW())"
         );
         $statement->execute([
             $tournamentId,
@@ -1815,26 +1940,35 @@ try {
             trim((string)($data['knltb_number'] ?? '')) ?: null,
             trim((string)($data['singles_rating'] ?? '')) ?: null,
             trim((string)($data['doubles_rating'] ?? '')) ?: null,
+            $noMembership ? 1 : 0,
             trim((string)$data['entrance_song_query']),
             $edition['privacy_version'],
             $edition['terms_version'],
+            (int)$user['id'],
         ]);
         $playerId = (int)$db->lastInsertId();
         Audit::record($db, 'player.created_manually', 'player', $playerId, $user['id'], $tournamentId, ['payment_bypassed' => true, 'sponsor_id' => $sponsorId]);
-        Http::json(['player_id' => $playerId, 'registration_status' => 'confirmed', 'sponsor_id' => $sponsorId], 201);
+        $db->commit();
+        $mailStatus = sendStaffAddedNotice($db, $playerId, (int)$user['id']);
+        Http::json(['player_id' => $playerId, 'registration_status' => 'confirmed', 'sponsor_id' => $sponsorId, 'email_status' => $mailStatus], 201);
     }
 
     if ($method === 'GET' && preg_match('#^/api/admin/players/(\d+)$#', $path, $matches)) {
         Auth::requireRole($db, ['administrator']);
         $statement = $db->prepare(
             "SELECT p.id, p.player_number, p.sponsor_id, s.name AS sponsor_name, p.name, p.email, p.phone,
-                    p.date_of_birth, p.knltb_number, p.singles_rating, p.doubles_rating, p.entrance_song_query,
-                    p.entrance_song_url, p.registration_status, p.checked_in_at, p.created_at
-             FROM players p LEFT JOIN sponsors s ON s.id = p.sponsor_id WHERE p.id = ? LIMIT 1"
+                    p.date_of_birth, p.knltb_number, p.singles_rating, p.doubles_rating,
+                    p.no_association_membership = 1 AS no_tennis_association_membership, p.entrance_song_query,
+                    p.entrance_song_url, p.registration_status, p.checked_in_at, p.created_at,
+                    p.privacy_version, p.privacy_accepted_at, p.terms_version, p.terms_accepted_at,
+                    p.added_by_staff_at, u.name AS added_by_name
+             FROM players p LEFT JOIN sponsors s ON s.id = p.sponsor_id LEFT JOIN users u ON u.id = p.added_by_user_id
+             WHERE p.id = ? LIMIT 1"
         );
         $statement->execute([(int)$matches[1]]);
         $player = $statement->fetch();
         if (!$player) Http::json(['error' => 'Deelnemer niet gevonden.'], 404);
+        $player['no_tennis_association_membership'] = (bool)$player['no_tennis_association_membership'];
         Http::json(['player' => $player]);
     }
 
@@ -1848,15 +1982,14 @@ try {
         }
         $email = strtolower(trim((string)$data['email']));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul een geldig e-mailadres in.'], 422);
-        if (empty($data['knltb_number']) && (empty($data['singles_rating']) || empty($data['doubles_rating']))) {
-            Http::json(['error' => 'Vul een KNLTB bondsnummer in, of zowel enkel- als dubbelsterkte.'], 422);
-        }
         $status = (string)($data['registration_status'] ?? 'confirmed');
         if (!in_array($status, ['payment_pending', 'confirmed', 'cancelled', 'refunded', 'expired', 'refund_required'], true)) Http::json(['error' => 'Ongeldige deelnemersstatus.'], 422);
-        $current = $db->prepare('SELECT tournament_id, registration_status FROM players WHERE id = ? LIMIT 1');
+        $current = $db->prepare('SELECT tournament_id, registration_status, sponsor_id, no_association_membership FROM players WHERE id = ? LIMIT 1');
         $current->execute([$playerId]);
         $existing = $current->fetch();
         if (!$existing) Http::json(['error' => 'Deelnemer niet gevonden.'], 404);
+        $noMembership = noMembershipDeclared($data, (bool)$existing['no_association_membership']);
+        if ($qualificationError = playingQualificationError($data, $noMembership)) Http::json(['error' => $qualificationError], 422);
         $tournamentId = (int)$existing['tournament_id'];
         $edition = $db->prepare('SELECT starts_at, timezone FROM tournaments WHERE id = ? LIMIT 1');
         $edition->execute([$tournamentId]);
@@ -1864,27 +1997,47 @@ try {
         $birthDate = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$data['date_of_birth']);
         $startDate = new DateTimeImmutable($tournament['starts_at'], new DateTimeZone($tournament['timezone']));
         if (!$birthDate || $birthDate->modify('+18 years') > $startDate) Http::json(['error' => 'De speler moet op de toernooidatum minimaal 18 jaar zijn.'], 422);
+        $sponsorId = !empty($data['sponsor_id']) ? (int)$data['sponsor_id'] : null;
+        $previousSponsorId = $existing['sponsor_id'] !== null ? (int)$existing['sponsor_id'] : null;
+        $becomesConfirmed = $status === 'confirmed' && $existing['registration_status'] !== 'confirmed';
+
+        $db->beginTransaction();
         if (in_array($status, ['payment_pending', 'confirmed'], true)) {
             $duplicate = $db->prepare("SELECT id FROM players WHERE tournament_id = ? AND email = ? AND id <> ? AND registration_status IN ('payment_pending','confirmed') LIMIT 1");
             $duplicate->execute([$tournamentId, $email, $playerId]);
-            if ($duplicate->fetch()) Http::json(['error' => 'Er bestaat al een actieve deelnemer met dit e-mailadres.'], 409);
+            if ($duplicate->fetch()) {
+                $db->rollBack();
+                Http::json(['error' => 'Er bestaat al een actieve deelnemer met dit e-mailadres.'], 409);
+            }
         }
-        $sponsorId = !empty($data['sponsor_id']) ? (int)$data['sponsor_id'] : null;
-        if ($sponsorId !== null) {
+        // Capacity only matters when the player takes a seat or a sponsor place they did not have:
+        // linking or moving to a sponsor, or becoming confirmed again. Other edits and cancelling
+        // never depend on it, so a player of an inactive or full sponsor is never stuck.
+        if ($sponsorId !== null && ($sponsorId !== $previousSponsorId || $becomesConfirmed)) {
             assertSponsorPlayerCapacity($db, $sponsorId, $tournamentId, $playerId);
+        } elseif ($sponsorId === null && $becomesConfirmed) {
+            $db->prepare('SELECT id FROM tournaments WHERE id = ? FOR UPDATE')->execute([$tournamentId]);
+            if (availableSeats($db, $tournamentId, $playerId) < 1) {
+                $db->rollBack();
+                Http::json(['error' => 'Er is geen plek vrij om deze deelnemer weer te bevestigen.'], 409);
+            }
         }
         $statement = $db->prepare(
             'UPDATE players SET sponsor_id = ?, name = ?, email = ?, phone = ?, date_of_birth = ?, age_verified_at = NOW(),
-                knltb_number = ?, singles_rating = ?, doubles_rating = ?, entrance_song_query = ?, registration_status = ? WHERE id = ?'
+                knltb_number = ?, singles_rating = ?, doubles_rating = ?, no_association_membership = ?, entrance_song_query = ?,
+                registration_status = ?, payment_reservation_expires_at = IF(? = \'confirmed\', NULL, payment_reservation_expires_at)
+             WHERE id = ?'
         );
         $statement->execute([
             $sponsorId, trim((string)$data['name']), $email, trim((string)$data['phone']), $birthDate->format('Y-m-d'),
             trim((string)($data['knltb_number'] ?? '')) ?: null,
             trim((string)($data['singles_rating'] ?? '')) ?: null,
             trim((string)($data['doubles_rating'] ?? '')) ?: null,
-            trim((string)$data['entrance_song_query']), $status, $playerId,
+            $noMembership ? 1 : 0,
+            trim((string)$data['entrance_song_query']), $status, $status, $playerId,
         ]);
         Audit::record($db, 'player.updated', 'player', $playerId, $user['id'], $tournamentId, ['sponsor_id' => $sponsorId, 'registration_status' => $status]);
+        $db->commit();
         $response = ['player_id' => $playerId, 'updated' => true];
         // Only confirmed players can be placed, so any move away from confirmed affects the draw.
         $withdrawn = $existing['registration_status'] === 'confirmed' && $status !== 'confirmed';
@@ -1899,6 +2052,7 @@ try {
             "SELECT s.id, s.name, s.contact_email, s.contact_phone, s.website_url, s.logo_path, s.player_limit_override,
                     s.is_active, s.show_on_public_pages, st.id AS tier_id, st.name AS tier_name,
                     st.cost_cents AS package_cost_cents, st.included_players AS package_included_players,
+                    s.invoice_amount_cents, COALESCE(s.invoice_amount_cents, st.cost_cents) AS invoice_cents,
                     COALESCE(s.player_limit_override, st.included_players) AS effective_player_limit,
                     COUNT(p.id) AS player_count
              FROM sponsors s LEFT JOIN sponsor_tiers st ON st.id = s.tier_id
@@ -1951,6 +2105,11 @@ try {
         $duplicate = $db->prepare('SELECT id FROM sponsor_tiers WHERE tournament_id = ? AND name = ? AND id <> ?');
         $duplicate->execute([$tournamentId, $name, $tierId]);
         if ($duplicate->fetch()) Http::json(['error' => 'Er bestaat al een sponsorpakket met deze naam.'], 409);
+        // Sponsors on this package without their own override must still fit their confirmed players.
+        $over = sponsorsOverAllowance($db, 's.tier_id = ? AND s.player_limit_override IS NULL', [$tierId], (string)$players);
+        if ($over !== []) {
+            Http::json(['error' => 'Dit pakket heeft dan te weinig plekken voor: ' . implode(', ', array_map(static fn(array $row): string => "{$row['name']} ({$row['assigned']} spelers)", $over)) . '. Zet die spelers eerst om of geef de sponsor een override.', 'sponsors' => array_column($over, 'name')], 409);
+        }
         $db->prepare('UPDATE sponsor_tiers SET name = ?, cost_cents = ?, included_players = ? WHERE id = ?')->execute([$name, $cost, $players, $tierId]);
         Audit::record($db, 'sponsor_package.updated', 'sponsor_tier', $tierId, $user['id'], $tournamentId, ['cost_cents' => $cost, 'included_players' => $players]);
         Http::json(['tier_id' => $tierId, 'updated' => true]);
@@ -1987,8 +2146,10 @@ try {
         if ($email && !filter_var($email, FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul een geldig contact-e-mailadres in.'], 422);
         $override = ($data['player_limit_override'] ?? '') !== '' && $data['player_limit_override'] !== null ? (int)$data['player_limit_override'] : null;
         if ($override !== null && ($override < 0 || $override > 256)) Http::json(['error' => 'De spelersoverride moet tussen 0 en 256 liggen.'], 422);
-        $db->prepare('INSERT INTO sponsors (tournament_id, tier_id, name, contact_email, contact_phone, website_url, player_limit_override) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            ->execute([$tournamentId, $tierId, $name, $email ?: null, trim((string)($data['contact_phone'] ?? '')) ?: null, trim((string)($data['website_url'] ?? '')) ?: null, $override]);
+        $website = sponsorWebsite($data['website_url'] ?? null);
+        $invoice = sponsorInvoiceCents($data['invoice_amount_cents'] ?? null);
+        $db->prepare('INSERT INTO sponsors (tournament_id, tier_id, name, contact_email, contact_phone, website_url, player_limit_override, invoice_amount_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$tournamentId, $tierId, $name, $email ?: null, trim((string)($data['contact_phone'] ?? '')) ?: null, $website, $override, $invoice]);
         $sponsorId = (int)$db->lastInsertId();
         Audit::record($db, 'sponsor.created', 'sponsor', $sponsorId, $user['id'], $tournamentId);
         Http::json(['sponsor_id' => $sponsorId], 201);
@@ -2007,19 +2168,62 @@ try {
         $sponsor = $current->fetch();
         if (!$sponsor) Http::json(['error' => 'Sponsor niet gevonden.'], 404);
         $tournamentId = (int)$sponsor['tournament_id'];
-        $tier = $db->prepare('SELECT id FROM sponsor_tiers WHERE id = ? AND tournament_id = ? LIMIT 1');
+        $tier = $db->prepare('SELECT id, included_players FROM sponsor_tiers WHERE id = ? AND tournament_id = ? LIMIT 1');
         $tier->execute([$tierId, $tournamentId]);
-        if (!$tier->fetch()) Http::json(['error' => 'Ongeldig sponsorniveau.'], 422);
+        $tierRow = $tier->fetch();
+        if (!$tierRow) Http::json(['error' => 'Ongeldig sponsorniveau.'], 422);
         $isActive = !array_key_exists('is_active', $data) || (bool)$data['is_active'];
         $showPublic = !array_key_exists('show_on_public_pages', $data) || (bool)$data['show_on_public_pages'];
         $email = strtolower(trim((string)($data['contact_email'] ?? '')));
         if ($email && !filter_var($email, FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul een geldig contact-e-mailadres in.'], 422);
         $override = ($data['player_limit_override'] ?? '') !== '' && $data['player_limit_override'] !== null ? (int)$data['player_limit_override'] : null;
         if ($override !== null && ($override < 0 || $override > 256)) Http::json(['error' => 'De spelersoverride moet tussen 0 en 256 liggen.'], 422);
-        $db->prepare('UPDATE sponsors SET tier_id = ?, name = ?, contact_email = ?, contact_phone = ?, website_url = ?, player_limit_override = ?, is_active = ?, show_on_public_pages = ? WHERE id = ?')
-            ->execute([$tierId, $name, $email ?: null, trim((string)($data['contact_phone'] ?? '')) ?: null, trim((string)($data['website_url'] ?? '')) ?: null, $override, $isActive ? 1 : 0, $showPublic ? 1 : 0, $sponsorId]);
+        $website = sponsorWebsite($data['website_url'] ?? null);
+        $invoice = sponsorInvoiceCents($data['invoice_amount_cents'] ?? null);
+        // The new allowance (override, or the package's) must still fit the confirmed players.
+        $newLimit = $override ?? (int)$tierRow['included_players'];
+        $assigned = $db->prepare("SELECT COUNT(*) FROM players WHERE sponsor_id = ? AND registration_status = 'confirmed'");
+        $assigned->execute([$sponsorId]);
+        $assignedCount = (int)$assigned->fetchColumn();
+        if ($assignedCount > $newLimit) {
+            Http::json(['error' => "{$name} heeft {$assignedCount} bevestigde spelers; het aantal plekken kan niet lager dan dat. Zet eerst spelers om.", 'sponsors' => [$name]], 409);
+        }
+        $db->prepare('UPDATE sponsors SET tier_id = ?, name = ?, contact_email = ?, contact_phone = ?, website_url = ?, player_limit_override = ?, invoice_amount_cents = ?, is_active = ?, show_on_public_pages = ? WHERE id = ?')
+            ->execute([$tierId, $name, $email ?: null, trim((string)($data['contact_phone'] ?? '')) ?: null, $website, $override, $invoice, $isActive ? 1 : 0, $showPublic ? 1 : 0, $sponsorId]);
         Audit::record($db, 'sponsor.updated', 'sponsor', $sponsorId, $user['id'], $tournamentId, ['tier_id' => $tierId, 'is_active' => $isActive, 'show_on_public_pages' => $showPublic]);
         Http::json(['sponsor_id' => $sponsorId, 'updated' => true]);
+    }
+
+    if ($method === 'DELETE' && preg_match('#^/api/admin/sponsors/(\d+)$#', $path, $matches)) {
+        $user = Auth::requireRole($db, ['administrator']);
+        Auth::verifyCsrf($user);
+        $sponsorId = (int)$matches[1];
+        $db->beginTransaction();
+        $current = $db->prepare('SELECT tournament_id, name, logo_path FROM sponsors WHERE id = ? LIMIT 1 FOR UPDATE');
+        $current->execute([$sponsorId]);
+        $sponsor = $current->fetch();
+        if (!$sponsor) {
+            $db->rollBack();
+            Http::json(['error' => 'Sponsor niet gevonden.'], 404);
+        }
+        // A sponsor with players stays for the record: deactivate it instead.
+        $linked = $db->prepare('SELECT COUNT(*) FROM players WHERE sponsor_id = ?');
+        $linked->execute([$sponsorId]);
+        $linkedCount = (int)$linked->fetchColumn();
+        if ($linkedCount > 0) {
+            $db->rollBack();
+            Http::json(['error' => "Deze sponsor heeft {$linkedCount} gekoppelde speler" . ($linkedCount === 1 ? '' : 's') . ' en kan alleen worden gedeactiveerd.'], 409);
+        }
+        $slides = $db->prepare("DELETE FROM presentation_slides WHERE sponsor_id = ?");
+        $slides->execute([$sponsorId]);
+        $db->prepare('DELETE FROM sponsors WHERE id = ?')->execute([$sponsorId]);
+        Audit::record($db, 'sponsor.deleted', 'sponsor', $sponsorId, $user['id'], (int)$sponsor['tournament_id'], ['slides_removed' => $slides->rowCount()]);
+        $db->commit();
+        if ($sponsor['logo_path']) {
+            $file = __DIR__ . '/' . ltrim((string)$sponsor['logo_path'], '/');
+            if (is_file($file)) unlink($file);
+        }
+        Http::json(['deleted' => true, 'slides_removed' => $slides->rowCount()]);
     }
 
     if ($method === 'POST' && preg_match('#^/api/admin/sponsors/(\d+)/logo$#', $path, $matches)) {
@@ -2122,14 +2326,16 @@ try {
         $playerId = (int)$matches[1];
         $data = Http::input();
         $checkedIn = !array_key_exists('checked_in', $data) || (bool)$data['checked_in'];
-        $statement = $db->prepare('UPDATE players SET checked_in_at = IF(?, NOW(), NULL) WHERE id = ?');
-        $statement->execute([$checkedIn ? 1 : 0, $playerId]);
-        if ($statement->rowCount() === 0) {
-            $exists = $db->prepare('SELECT id FROM players WHERE id = ?');
-            $exists->execute([$playerId]);
-            if (!$exists->fetch()) Http::json(['error' => 'Deelnemer niet gevonden.'], 404);
+        $player = $db->prepare('SELECT tournament_id, registration_status FROM players WHERE id = ? LIMIT 1');
+        $player->execute([$playerId]);
+        $found = $player->fetch();
+        if (!$found) Http::json(['error' => 'Deelnemer niet gevonden.'], 404);
+        // Only confirmed (paid or staff-added) players can be checked in; checking out always works.
+        if ($checkedIn && $found['registration_status'] !== 'confirmed') {
+            Http::json(['error' => 'Alleen bevestigde deelnemers kunnen worden ingecheckt.'], 409);
         }
-        Audit::record($db, $checkedIn ? 'player.checked_in' : 'player.check_in_reverted', 'player', $playerId, $user['id']);
+        $db->prepare('UPDATE players SET checked_in_at = IF(?, COALESCE(checked_in_at, NOW()), NULL) WHERE id = ?')->execute([$checkedIn ? 1 : 0, $playerId]);
+        Audit::record($db, $checkedIn ? 'player.checked_in' : 'player.check_in_reverted', 'player', $playerId, $user['id'], (int)$found['tournament_id']);
         Http::json(['player_id' => $playerId, 'checked_in' => $checkedIn]);
     }
 
@@ -2320,31 +2526,34 @@ try {
     if ($method === 'GET' && $path === '/api/players/me') {
         $token = (string)($_GET['token'] ?? '');
         if (strlen($token) !== 64) Http::json(['error' => 'Deze link is ongeldig.'], 422);
-        $statement = $db->prepare("SELECT p.name, p.email, p.phone, p.date_of_birth, p.knltb_number, p.singles_rating, p.doubles_rating, p.entrance_song_query, p.registration_status, t.name AS tournament_name, pat.expires_at FROM player_access_tokens pat JOIN players p ON p.id = pat.player_id JOIN tournaments t ON t.id = p.tournament_id WHERE pat.token_hash = ? AND pat.purpose = 'manage' AND pat.used_at IS NULL AND pat.expires_at > NOW() LIMIT 1");
+        $statement = $db->prepare("SELECT p.name, p.email, p.phone, p.date_of_birth, p.knltb_number, p.singles_rating, p.doubles_rating, p.no_association_membership = 1 AS no_tennis_association_membership, p.entrance_song_query, p.entrance_song_url, p.registration_status, t.name AS tournament_name, pat.expires_at FROM player_access_tokens pat JOIN players p ON p.id = pat.player_id JOIN tournaments t ON t.id = p.tournament_id WHERE pat.token_hash = ? AND pat.purpose = 'manage' AND pat.used_at IS NULL AND pat.expires_at > NOW() LIMIT 1");
         $statement->execute([hash('sha256', $token)]);
         $player = $statement->fetch();
         if (!$player) Http::json(['error' => 'Deze link is gebruikt, verlopen of ongeldig. Vraag een nieuwe link aan.'], 410);
+        $player['no_tennis_association_membership'] = (bool)$player['no_tennis_association_membership'];
         Http::json(['player' => $player]);
     }
 
     if ($method === 'PATCH' && $path === '/api/players/me') {
         $data = Http::input();
-        assertFieldLengths($data, ['token', 'name', 'phone', 'date_of_birth', 'knltb_number', 'singles_rating', 'doubles_rating', 'entrance_song_query']);
+        assertFieldLengths($data, ['token', 'name', 'phone', 'date_of_birth', 'knltb_number', 'singles_rating', 'doubles_rating', 'entrance_song_query', 'entrance_song_url']);
         $token = (string)($data['token'] ?? '');
         if (strlen($token) !== 64) Http::json(['error' => 'Deze link is ongeldig.'], 422);
         foreach (['name', 'phone', 'date_of_birth', 'entrance_song_query'] as $field) {
             if (trim((string)($data[$field] ?? '')) === '') Http::json(['error' => "{$field} is verplicht."], 422);
         }
-        if (empty($data['knltb_number']) && (empty($data['singles_rating']) || empty($data['doubles_rating']))) {
-            Http::json(['error' => 'Vul een KNLTB bondsnummer in, of zowel enkel- als dubbelsterkte.'], 422);
-        }
         $db->beginTransaction();
-        $statement = $db->prepare("SELECT pat.id AS token_id, pat.player_id, p.tournament_id, t.starts_at, t.timezone FROM player_access_tokens pat JOIN players p ON p.id = pat.player_id JOIN tournaments t ON t.id = p.tournament_id WHERE pat.token_hash = ? AND pat.purpose = 'manage' AND pat.used_at IS NULL AND pat.expires_at > NOW() LIMIT 1 FOR UPDATE");
+        $statement = $db->prepare("SELECT pat.id AS token_id, pat.player_id, p.tournament_id, p.no_association_membership, p.entrance_song_query, p.entrance_song_url, t.starts_at, t.timezone FROM player_access_tokens pat JOIN players p ON p.id = pat.player_id JOIN tournaments t ON t.id = p.tournament_id WHERE pat.token_hash = ? AND pat.purpose = 'manage' AND pat.used_at IS NULL AND pat.expires_at > NOW() LIMIT 1 FOR UPDATE");
         $statement->execute([hash('sha256', $token)]);
         $access = $statement->fetch();
         if (!$access) {
             $db->rollBack();
             Http::json(['error' => 'Deze link is gebruikt, verlopen of ongeldig. Vraag een nieuwe link aan.'], 410);
+        }
+        $noMembership = noMembershipDeclared($data, (bool)$access['no_association_membership']);
+        if ($qualificationError = playingQualificationError($data, $noMembership)) {
+            $db->rollBack();
+            Http::json(['error' => $qualificationError], 422);
         }
         $birthDate = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$data['date_of_birth']);
         $startDate = new DateTimeImmutable($access['starts_at'], new DateTimeZone($access['timezone']));
@@ -2352,10 +2561,15 @@ try {
             $db->rollBack();
             Http::json(['error' => 'Je moet op de toernooidatum minimaal 18 jaar zijn.'], 422);
         }
-        $db->prepare('UPDATE players SET name = ?, phone = ?, date_of_birth = ?, age_verified_at = NOW(), knltb_number = ?, singles_rating = ?, doubles_rating = ?, entrance_song_query = ? WHERE id = ?')->execute([
+        // A newly picked Spotify track replaces the link; new song text without a track clears it,
+        // so the link never points at a different song than the text.
+        $songQuery = trim((string)$data['entrance_song_query']);
+        $songUrl = array_key_exists('entrance_song_url', $data) ? validSpotifyTrackUrl($data['entrance_song_url']) : $access['entrance_song_url'];
+        if ($songQuery !== $access['entrance_song_query'] && !validSpotifyTrackUrl($data['entrance_song_url'] ?? null)) $songUrl = null;
+        $db->prepare('UPDATE players SET name = ?, phone = ?, date_of_birth = ?, age_verified_at = NOW(), knltb_number = ?, singles_rating = ?, doubles_rating = ?, no_association_membership = ?, entrance_song_query = ?, entrance_song_url = ? WHERE id = ?')->execute([
             trim((string)$data['name']), trim((string)$data['phone']), $birthDate->format('Y-m-d'),
             trim((string)($data['knltb_number'] ?? '')) ?: null, trim((string)($data['singles_rating'] ?? '')) ?: null,
-            trim((string)($data['doubles_rating'] ?? '')) ?: null, trim((string)$data['entrance_song_query']), (int)$access['player_id'],
+            trim((string)($data['doubles_rating'] ?? '')) ?: null, $noMembership ? 1 : 0, $songQuery, $songUrl, (int)$access['player_id'],
         ]);
         $db->prepare('UPDATE player_access_tokens SET used_at = NOW() WHERE id = ? AND used_at IS NULL')->execute([(int)$access['token_id']]);
         Audit::record($db, 'player.self_service_updated', 'player', (int)$access['player_id'], null, (int)$access['tournament_id']);
@@ -2477,10 +2691,8 @@ try {
         assertFieldLengths($data, array_keys(PUBLIC_FIELD_LIMITS));
         if (!filter_var($data['email'], FILTER_VALIDATE_EMAIL)) Http::json(['error' => 'Vul een geldig e-mailadres in.'], 422);
         $email = strtolower(trim((string)$data['email']));
-        $hasNoQualification = !empty($data['no_tennis_association_membership']);
-        if (!$hasNoQualification && empty($data['knltb_number']) && (empty($data['singles_rating']) || empty($data['doubles_rating']))) {
-            Http::json(['error' => 'Vul een KNLTB bondsnummer in, beide speelsterktes, of geef aan dat je geen lid bent van de tennisbond.'], 422);
-        }
+        $noMembership = noMembershipDeclared($data);
+        if ($qualificationError = playingQualificationError($data, $noMembership)) Http::json(['error' => $qualificationError], 422);
         if (empty($data['accept_privacy']) || empty($data['accept_terms'])) Http::json(['error' => 'Accepteer de privacyverklaring en toernooivoorwaarden.'], 422);
 
         $birthDate = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$data['date_of_birth']);
@@ -2533,12 +2745,13 @@ try {
                 Http::json(['error' => 'De publieke plekken zijn vol. Schrijf je in voor de wachtlijst.'], 409);
             }
             $statement = $db->prepare("INSERT INTO players (
-                tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, singles_rating, doubles_rating,
+                tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, singles_rating, doubles_rating, no_association_membership,
                 entrance_song_query, entrance_song_url, registration_status, payment_reservation_expires_at, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at
-            ) VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, 'payment_pending', DATE_ADD(NOW(), INTERVAL 15 MINUTE), ?, NOW(), ?, NOW())");
+            ) VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, 'payment_pending', DATE_ADD(NOW(), INTERVAL 15 MINUTE), ?, NOW(), ?, NOW())");
             $statement->execute([
                 $tournamentId, trim((string)$data['name']), $email, trim((string)$data['phone']), $birthDate->format('Y-m-d'),
                 trim((string)($data['knltb_number'] ?? '')) ?: null, trim((string)($data['singles_rating'] ?? '')) ?: null, trim((string)($data['doubles_rating'] ?? '')) ?: null,
+                $noMembership ? 1 : 0,
                 trim((string)$data['entrance_song_query']), validSpotifyTrackUrl($data['entrance_song_url'] ?? null), $tournament['privacy_version'], $tournament['terms_version'],
             ]);
             $playerId = (int)$db->lastInsertId();

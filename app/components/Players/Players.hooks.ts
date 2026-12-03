@@ -165,6 +165,7 @@ export function usePlayerForm({
     sponsor_id: player?.sponsor_id ? String(player.sponsor_id) : initialSponsorId,
     registration_status: player?.registration_status ?? "confirmed",
   });
+  const [noMembership, setNoMembership] = useState(player?.no_tennis_association_membership ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const update = (field: keyof typeof form, value: string) => setForm((current) => ({ ...current, [field]: value }));
@@ -174,7 +175,7 @@ export function usePlayerForm({
     form.phone &&
     form.date_of_birth &&
     form.entrance_song_query &&
-    (form.knltb_number || (form.singles_rating && form.doubles_rating)),
+    (noMembership || form.knltb_number || (form.singles_rating && form.doubles_rating)),
   );
 
   async function submit(event: FormEvent) {
@@ -188,7 +189,7 @@ export function usePlayerForm({
         method: player ? "PATCH" : "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": user.csrf_token },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, no_tennis_association_membership: noMembership }),
       },
     );
     const result = await response.json();
@@ -201,7 +202,7 @@ export function usePlayerForm({
     close();
   }
 
-  return { form, update, busy, error, complete, submit };
+  return { form, update, noMembership, setNoMembership, busy, error, complete, submit };
 }
 
 function drawNotice(result: { freed_draw_position?: number; walkover_match_id?: number | null }) {

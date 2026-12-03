@@ -1,5 +1,6 @@
 "use client";
 
+import { SpotifySongField } from "../shared/SpotifySongField";
 import { Brand } from "../Brand/Brand";
 import { usePlayerSelfService } from "./PlayerSelfService.hooks";
 
@@ -127,16 +128,31 @@ export function PlayerSelfService({ token }: { token: string }) {
                   onChange={(event) => service.update("doubles_rating", event.target.value)}
                 />
               </label>
-              <label>
-                Opkomstnummer
+              <label className="self-service-checkbox">
                 <input
-                  required
-                  value={service.form.entrance_song_query}
-                  onChange={(event) => service.update("entrance_song_query", event.target.value)}
+                  type="checkbox"
+                  checked={service.form.no_tennis_association_membership}
+                  onChange={(event) => service.update("no_tennis_association_membership", event.target.checked)}
                 />
+                Ik ben geen lid van de tennisbond
               </label>
+              <div className="self-service-song">
+                <strong>Opkomstnummer</strong>
+                <SpotifySongField
+                  query={service.form.entrance_song_query}
+                  url={service.form.entrance_song_url}
+                  change={(value) => service.update("entrance_song_query", value)}
+                  pick={(query, url) => {
+                    service.update("entrance_song_query", query);
+                    service.update("entrance_song_url", url);
+                  }}
+                />
+              </div>
             </div>
-            <small className="hint">Een bondsnummer óf beide speelsterktes is verplicht.</small>
+            <small className="hint">
+              Een bondsnummer, beide speelsterktes, of de verklaring dat je geen lid bent van de tennisbond is
+              verplicht.
+            </small>
             {service.error && <p className="form-error">{service.error}</p>}
             <button className="primary continue" disabled={service.busy}>
               {service.busy ? "Opslaan…" : "Gegevens veilig opslaan →"}

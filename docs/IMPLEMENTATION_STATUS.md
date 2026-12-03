@@ -6,7 +6,7 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Geplande onderhoudstaak (OpenSpec-change `scheduled-maintenance`)
+**Laatste afgeronde feature:** Consistente regels in het CRM (OpenSpec-change `fix-crm-consistency`)
 
 ## Statuslegenda
 
@@ -16,9 +16,9 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 ## Huidige volgende stap
 
-### `fix-crm-consistency`, `improve-schedule-planning` en `email-delivery-queue`, en staging op TransIP zodra de gegevens er zijn
+### `improve-schedule-planning` en `email-delivery-queue`, en staging op TransIP zodra de gegevens er zijn
 
-CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). `bin/maintenance.php` doet het achtergrondwerk via cron (`scheduled-maintenance`). De volgende changes in `docs/OPENSPEC_GAP_ANALYSIS.md` zijn `fix-crm-consistency`, `improve-schedule-planning` en `email-delivery-queue`. Stel op staging de cronjob in (`docs/DEPLOYMENT_TRANSIP.md`). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
+CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). `bin/maintenance.php` doet het achtergrondwerk via cron (`scheduled-maintenance`). Beheerpaden volgen nu dezelfde regels als de openbare inschrijving (`fix-crm-consistency`). De volgende changes in `docs/OPENSPEC_GAP_ANALYSIS.md` zijn `improve-schedule-planning` en `email-delivery-queue`. Zet `PRIVACY_URL` en `TERMS_URL` zodra de definitieve documenten er zijn. Stel op staging de cronjob in (`docs/DEPLOYMENT_TRANSIP.md`). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
 
 ## 0. Technische basis en beheerinterface
 
@@ -76,11 +76,12 @@ Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired
 ### Afgerond
 
 - ✅ Deelnemersoverzicht met zoeken en statusfilter.
-- 🟡 Deelnemers handmatig toevoegen zonder betaalflow. Daarbij telt alleen het aantal betaalde spelers mee, niet de lopende reserveringen, wachtlijstuitnodigingen en sponsorplekken (`fix-crm-consistency`).
+- ✅ Deelnemers handmatig toevoegen zonder betaalflow, met dezelfde plekkenregel als de openbare inschrijving (betaalde spelers, lopende reserveringen, open uitnodigingen en sponsorplekken). Een geannuleerde speler weer bevestigen kan alleen als er een plek vrij is.
+- ✅ Door staff toegevoegde spelers hebben niets zelf geaccepteerd: het record toont wie hen toevoegde, en de speler krijgt de privacyverklaring en voorwaarden per e-mail met een link om de gegevens te bekijken.
 - ✅ Deelnemers als betaald sponsorpakket-speler toevoegen.
 - ✅ Deelnemersgegevens en deelnamestatus wijzigen.
 - ✅ Spelers aan sponsors koppelen.
-- 🟡 Deelnemers in- en uitchecken voor Administrator en Host. Ook geannuleerde en onbetaalde spelers kunnen nog worden ingecheckt (`fix-crm-consistency`).
+- ✅ Deelnemers in- en uitchecken voor Administrator en Host; alleen bevestigde spelers kunnen inchecken, en de auditregel hoort bij de editie.
 - ✅ CSV-export van deelnemers.
 - ✅ Sponsor toevoegen en wijzigen.
 - ✅ Hoofdsponsor- en Subsponsor-niveaus.
@@ -98,11 +99,14 @@ Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired
 - 🟡 Een annulering of terugbetaling is als status wijzigbaar, maar nog niet gekoppeld aan een echte Mollie-refund (`mollie-refunds`).
 - ✅ Sponsorlogo veilig als SVG uploaden, vervangen en tonen.
 - ✅ Wachtlijst beheren vanuit het dashboard, inclusief uitnodigen en verwijderen.
-- 🟡 Handmatige e-mail aan gefilterde, geselecteerde of alle deelnemers, inclusief voorbeeld en verzendhistorie. De server stuurt naar alle geselecteerde spelers, ook als die buiten het filter vallen of geannuleerd zijn; grote verzendingen kunnen halverwege stoppen (`fix-crm-consistency`, `email-delivery-queue`).
+- 🟡 Handmatige e-mail aan gefilterde, geselecteerde of alle deelnemers, inclusief voorbeeld en verzendhistorie. De server stuurt alleen naar de getoonde, nog actieve ontvangers en de bevestiging noemt het aantal van de server. Grote verzendingen kunnen nog halverwege stoppen (`email-delivery-queue`).
 - ✅ Auditlog zichtbaar voor Administrators, met filters op actie, datum en entiteit, detailweergave en paginering.
 - ✅ Excel-export naast CSV, met vaste kopregel, getypeerde datums en veilige tekstvelden. De export bevat altijd de hele editie; filteren kan nog niet.
 - ⬜ Dagelijkse samenvattingsmail: de instellingen bestaan, maar er wordt niets verstuurd (`email-delivery-queue`).
-- ⬜ Toestemming bij handmatig toegevoegde spelers, sponsor verwijderen, websitecontrole en factuurbedrag per sponsor, en echte cijfers op het beheeroverzicht (`fix-crm-consistency`).
+- ✅ Sponsorlimieten gelden alleen bij koppelen of verplaatsen; spelers van een inactieve sponsor blijven te wijzigen en te annuleren. Een pakket of override kan niet lager dan het aantal bevestigde spelers.
+- ✅ Sponsorwebsite alleen als http(s)-adres, sponsor verwijderen (alleen zonder spelers; logo en sponsorslides gaan mee) en een factuurbedrag per sponsor naast de pakketprijs.
+- ✅ “Geen lid van de tennisbond” wordt opgeslagen en geldt bij iedere wijziging (beheer en selfservice). In selfservice kan een nieuwe Spotify-track worden gekozen; nieuwe tekst zonder track wist de oude link.
+- ✅ Het beheeroverzicht toont echte voortgang, de eerstvolgende wedstrijden en de laatste inschrijvingen (alleen namen).
 
 ## 3. Loting, wedstrijden en planning
 
@@ -212,7 +216,7 @@ Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `match
 ## Nog aan te leveren voor productie
 
 - Juridische entiteit en Mollie-accountgegevens.
-- Definitieve privacyverklaring en toernooivoorwaarden.
+- Definitieve privacyverklaring en toernooivoorwaarden, met hun adressen voor `PRIVACY_URL` en `TERMS_URL` (de mail aan door staff toegevoegde spelers linkt ernaar).
 - Brevo API-key en geverifieerde afzender/domein.
 - TransIP databasegegevens en stagingomgeving, inclusief de PHP-handler, het toegestane cron-interval en of `.user.ini` werkt.
 - Externe opslag voor backups.
@@ -234,7 +238,7 @@ Gearchiveerd op 30 november 2026, met hun eisen overgenomen in `openspec/specs/`
 
 In de aanbevolen volgorde (`docs/OPENSPEC_GAP_ANALYSIS.md`):
 
-1. `fix-crm-consistency`, `improve-schedule-planning`, `email-delivery-queue`
+1. `improve-schedule-planning`, `email-delivery-queue`
 2. `privacy-retention`, `mollie-refunds`, `tournament-editions` (wachten deels op de productiegegevens hierboven)
 
 Nog open in afgeronde changes: `transip-static-deployment` taak 4.3 (staging op TransIP) en in `production-operations` de proefronde, de stagingchecklist en de review van dit document.

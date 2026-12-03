@@ -62,18 +62,37 @@ export function useCommunications({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!window.confirm(`E-mail versturen naar ${recipients.length} deelnemer${recipients.length === 1 ? "" : "s"}?`))
-      return;
     setBusy(true);
     setError("");
     setNotice("");
-    try {
-      const response = await fetch(`${API_URL}/api/admin/emails/broadcast`, {
+    // Exactly the previewed recipients are sent; the server confirms how many remain eligible.
+    const payload = {
+      tournament_id: tournamentId,
+      subject,
+      body,
+      filter,
+      player_ids: recipients.map((player) => player.id),
+    };
+    const post = (extra: object) =>
+      fetch(`${API_URL}/api/admin/emails/broadcast`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": user.csrf_token },
-        body: JSON.stringify({ tournament_id: tournamentId, subject, body, filter, player_ids: selected }),
+        body: JSON.stringify({ ...payload, ...extra }),
       });
+    try {
+      const previewResponse = await post({ preview: true });
+      const preview = await previewResponse.json();
+      if (!previewResponse.ok) throw new Error(preview.error ?? "Verzenden is niet gelukt.");
+      const count = Number(preview.recipients);
+      const skipped = recipients.length - count;
+      const question = `E-mail versturen naar ${count} deelnemer${count === 1 ? "" : "s"}?${
+        skipped > 0
+          ? ` ${skipped} geselecteerde deelnemer${skipped === 1 ? " is" : "s zijn"} niet meer actief en ${skipped === 1 ? "krijgt" : "krijgen"} niets.`
+          : ""
+      }`;
+      if (!window.confirm(question)) return;
+      const response = await post({});
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Verzenden is niet gelukt.");
       setNotice(`${result.recipients} e-mail${result.recipients === 1 ? "" : "s"} aangeboden aan Brevo.`);

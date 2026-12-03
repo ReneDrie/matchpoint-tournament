@@ -404,6 +404,10 @@ button {
   gap: 5px;
   padding: 17px 20px 5px;
 }
+.rounds span.done {
+  background: var(--pink, #ff0065);
+  opacity: 0.55;
+}
 .rounds span {
   height: 6px;
   background: #e9e5e9;
@@ -5533,4 +5537,68 @@ td {
 }
 .match-score-card.unconfirmed {
   outline: 2px solid #e5807a;
+}
+
+/* fix-crm-consistency */
+.modal-actions-left {
+  margin-right: auto;
+}
+.modal-checkbox,
+.self-service-checkbox {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.modal-checkbox input,
+.self-service-checkbox input {
+  width: auto;
+}
+.modal-consent-note {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.self-service-song {
+  display: grid;
+  gap: 6px;
+  grid-column: 1 / -1;
+}
+.overview-upcoming {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.overview-upcoming li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.overview-upcoming time {
+  font-weight: 800;
+}
+.overview-upcoming small,
+.overview-latest small {
+  color: var(--muted);
+}
+.overview-latest {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.overview-latest li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
 }

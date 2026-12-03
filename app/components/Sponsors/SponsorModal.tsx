@@ -110,6 +110,16 @@ export function SponsorModal({
             />
             <small>Leeg gebruikt de pakketstandaard.</small>
           </label>
+          <label>
+            Factuurbedrag (€)
+            <input
+              inputMode="decimal"
+              value={form.invoice}
+              onChange={(event) => form.setInvoice(event.target.value)}
+              placeholder={selectedTier ? (selectedTier.cost_cents / 100).toFixed(2).replace(".", ",") : "Pakketprijs"}
+            />
+            <small>Leeg gebruikt de pakketprijs.</small>
+          </label>
           {sponsor && (
             <div className="modal-wide sponsor-switches">
               <label>
@@ -133,6 +143,16 @@ export function SponsorModal({
         </div>
         {form.error && <p className="form-error">{form.error}</p>}
         <div className="modal-actions">
+          {sponsor && (
+            <button
+              type="button"
+              className="secondary danger modal-actions-left"
+              onClick={form.remove}
+              disabled={form.busy}
+            >
+              Verwijderen
+            </button>
+          )}
           <button type="button" className="secondary" onClick={close}>
             Annuleren
           </button>

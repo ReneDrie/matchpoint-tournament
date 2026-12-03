@@ -20,6 +20,7 @@ final class Mail
         'staff_password_reset',
         'staff_password_changed',
         'refund_required_notice',
+        'staff_added_notice',
     ];
 
     public static function assertMessageType(string $messageType): void

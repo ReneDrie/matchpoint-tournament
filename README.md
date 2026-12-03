@@ -108,6 +108,8 @@ The implemented foundation endpoints are:
 - `GET/PATCH /api/admin/tournaments/{id}` (Administrator)
 - `GET/POST /api/admin/tournaments/{id}/courts` (Administrator)
 - `PATCH/DELETE /api/admin/courts/{id}` (Administrator)
+- `GET /api/admin/overview` (staff; voortgang, eerstvolgende wedstrijden en laatste inschrijvingen, alleen namen)
+- `DELETE /api/admin/sponsors/{id}` (Administrator; alleen zonder gekoppelde spelers)
 - `GET /api/admin/players` (staff; Hosts krijgen alleen naam, spelersnummer, status, check-in en telefoonnummer)
 - `GET /api/admin/players/export?format=csv|xlsx` (Administrator; komt in de auditlog)
 - `GET /api/admin/waitlist` (Administrator)

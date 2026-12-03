@@ -11,7 +11,8 @@ RUN apt-get update \
     && a2enmod rewrite headers
 COPY --from=vendor /app/vendor /var/www/html/vendor
 COPY . /var/www/html
-# PHP stores sponsor logos and slide images here.
-RUN chown -R www-data:www-data /var/www/html/public/uploads
+# PHP stores sponsor logos and slide images here. Git does not keep the empty folders, so create them.
+RUN mkdir -p /var/www/html/public/uploads/sponsors /var/www/html/public/uploads/presentation \
+    && chown -R www-data:www-data /var/www/html/public/uploads
 COPY apache.conf /etc/apache2/sites-available/000-default.conf
 COPY php.ini /usr/local/etc/php/conf.d/matchpoint.ini

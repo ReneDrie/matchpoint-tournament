@@ -302,7 +302,17 @@ export type Player = HostPlayer & {
 /** A row of the participant list: complete for Administrators, only the HostPlayer fields for Hosts. */
 export type ListedPlayer = HostPlayer & Partial<Omit<Player, keyof HostPlayer>>;
 
-export type PlayerDetail = Player & { date_of_birth: string };
+export type PlayerDetail = Player & {
+  date_of_birth: string;
+  no_tennis_association_membership: boolean;
+  privacy_version: string;
+  privacy_accepted_at: string | null;
+  terms_version: string;
+  terms_accepted_at: string | null;
+  /** Set when staff added the player; they then accepted nothing themselves. */
+  added_by_staff_at: string | null;
+  added_by_name: string | null;
+};
 
 export type WaitlistEntry = {
   id: number;
@@ -332,6 +342,10 @@ export type Sponsor = {
   package_included_players: number;
   player_limit_override: number | null;
   effective_player_limit: number;
+  /** Negotiated amount; null means the package cost. */
+  invoice_amount_cents: number | null;
+  /** What the sponsor is invoiced: the negotiated amount or the package cost. */
+  invoice_cents: number;
 };
 
 export type SponsorTier = {
@@ -360,4 +374,27 @@ export type AuditLogData = {
   entries: AuditEntry[];
   filters: { actions: string[]; entity_types: string[] };
   pagination: { page: number; per_page: number; total: number; pages: number };
+};
+
+/** GET /api/admin/overview: live progress for the staff overview (names only, also for Hosts). */
+export type OverviewData = {
+  matches: { total: number; completed: number; round_count: number; current_round: number | null };
+  upcoming: {
+    id: number;
+    round_number: number;
+    bracket_position: number;
+    scheduled_at: string;
+    court_name: string | null;
+    player_one_name: string | null;
+    player_one_number: number | null;
+    player_two_name: string | null;
+    player_two_number: number | null;
+  }[];
+  latest_registrations: {
+    id: number;
+    name: string;
+    player_number: number | null;
+    registration_status: string;
+    created_at: string;
+  }[];
 };

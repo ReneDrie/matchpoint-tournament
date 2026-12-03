@@ -62,6 +62,10 @@ export function useSponsorForm({
       ? ""
       : String(sponsor.player_limit_override),
   );
+  // Euros as typed; empty means the package cost.
+  const [invoice, setInvoice] = useState(
+    sponsor?.invoice_amount_cents == null ? "" : (sponsor.invoice_amount_cents / 100).toFixed(2).replace(".", ","),
+  );
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [isActive, setIsActive] = useState(sponsor ? Boolean(sponsor.is_active) : true);
   const [showPublic, setShowPublic] = useState(sponsor ? Boolean(sponsor.show_on_public_pages) : true);
@@ -85,6 +89,7 @@ export function useSponsorForm({
           contact_phone: contactPhone,
           website_url: website,
           player_limit_override: playerLimitOverride === "" ? null : Number(playerLimitOverride),
+          invoice_amount_cents: invoice.trim() === "" ? null : Math.round(Number(invoice.replace(",", ".")) * 100),
           is_active: isActive,
           show_on_public_pages: showPublic,
         }),
@@ -116,9 +121,34 @@ export function useSponsorForm({
     close();
   }
 
+  /** Deletes a sponsor without players, with its logo and slides; one with players must be deactivated. */
+  async function remove() {
+    if (!sponsor) return;
+    if (!window.confirm(`Sponsor “${sponsor.name}” verwijderen? Het logo en de sponsorslides worden ook verwijderd.`))
+      return;
+    setBusy(true);
+    setError("");
+    const response = await fetch(`${API_URL}/api/admin/sponsors/${sponsor.id}`, {
+      method: "DELETE",
+      credentials: "include",
+      headers: { "X-CSRF-Token": user.csrf_token },
+    });
+    const result = await response.json();
+    setBusy(false);
+    if (!response.ok) {
+      setError(result.error ?? "Sponsor verwijderen is niet gelukt.");
+      return;
+    }
+    await saved();
+    close();
+  }
+
   return {
     name,
     setName,
+    invoice,
+    setInvoice,
+    remove,
     tierId,
     setTierId,
     website,
