@@ -81,13 +81,7 @@ export function usePlayers({
     });
     const result = await response.json();
     if (!response.ok) return setError(result.error ?? "Uitnodigen is niet gelukt.");
-    setNotice(
-      result.email_status === "sent"
-        ? `De uitnodiging is verstuurd naar ${entry.email}.`
-        : result.invite_url
-          ? `De e-mail staat klaar. Lokale testlink: ${result.invite_url}`
-          : "De uitnodiging staat klaar voor verzending zodra Brevo is geconfigureerd.",
-    );
+    setNotice(`De uitnodiging voor ${entry.email} staat in de wachtrij en wordt binnen enkele minuten verstuurd.`);
     await loadWaitlist();
   }
 

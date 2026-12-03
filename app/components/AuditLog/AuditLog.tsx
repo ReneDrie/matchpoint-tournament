@@ -20,6 +20,7 @@ const actionLabels: Record<string, string> = {
   "match.winner_corrected": "Winnaar gecorrigeerd",
   "tournament.settings_updated": "Instellingen gewijzigd",
   "email.broadcast_sent": "E-mailverzending gestart",
+  "email.broadcast_queued": "E-mailverzending klaargezet",
 };
 
 const entityLabels: Record<string, string> = {

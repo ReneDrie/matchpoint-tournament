@@ -7,7 +7,7 @@ use Matchpoint\Auth;
 use Matchpoint\Csv;
 use Matchpoint\Database;
 use Matchpoint\Http;
-use Matchpoint\Mail;
+use Matchpoint\MailQueue;
 use Matchpoint\PaymentGateway;
 use Matchpoint\RateLimiter;
 use Matchpoint\RequestLog;
@@ -767,31 +767,15 @@ function presentationSlidesPayload(PDO $db, int $tournamentId, bool $activeOnly 
 }
 
 /**
- * Tells a player that staff added them: which edition, the privacy statement and terms that apply
- * (links from PRIVACY_URL and TERMS_URL when configured) and a manage link. Staff never accept
- * these on the player's behalf.
+ * Queues the email that tells a player staff added them (edition, privacy statement and terms,
+ * manage link). Staff never accept these on the player's behalf. The body is built when sent.
  */
-function sendStaffAddedNotice(PDO $db, int $playerId, int $userId): string
+function queueStaffAddedNotice(PDO $db, int $playerId, int $userId): void
 {
-    $statement = $db->prepare(
-        'SELECT p.name, p.email, p.tournament_id, p.privacy_version, p.terms_version, t.name AS tournament_name
-         FROM players p JOIN tournaments t ON t.id = p.tournament_id WHERE p.id = ? LIMIT 1'
-    );
+    $statement = $db->prepare('SELECT p.email, p.tournament_id, t.name AS tournament_name FROM players p JOIN tournaments t ON t.id = p.tournament_id WHERE p.id = ? LIMIT 1');
     $statement->execute([$playerId]);
     $player = $statement->fetch();
-    $link = static function (string $variable, string $label, string $version): string {
-        $url = trim((string)getenv($variable));
-        $text = htmlspecialchars("{$label} (versie {$version})");
-        return preg_match('#^https?://#i', $url) ? '<a href="' . htmlspecialchars($url) . '">' . $text . '</a>' : $text;
-    };
-    $manageUrl = Urls::frontend('/mijn-inschrijving?token=' . Auth::issuePlayerToken($db, $playerId));
-    $html = '<h1>Je staat ingeschreven</h1>'
-        . '<p>Hallo ' . htmlspecialchars((string)$player['name']) . ', de organisatie heeft je ingeschreven voor ' . htmlspecialchars((string)$player['tournament_name']) . '.</p>'
-        . '<p>Op je deelname zijn de ' . $link('PRIVACY_URL', 'privacyverklaring', (string)$player['privacy_version'])
-        . ' en de ' . $link('TERMS_URL', 'toernooivoorwaarden', (string)$player['terms_version']) . ' van toepassing. Heb je daar vragen over, of wil je niet meedoen? Neem dan contact op met de organisatie.</p>'
-        . '<p><a href="' . htmlspecialchars($manageUrl) . '">Bekijk of wijzig je gegevens</a></p>'
-        . '<p>Deze persoonlijke link is eenmalig te gebruiken en 30 minuten geldig. Daarna kun je op de inschrijfpagina een nieuwe link aanvragen.</p>';
-    return sendTransactionalEmail($db, (int)$player['tournament_id'], $userId, 'staff_added_notice', (string)$player['email'], 'Je bent ingeschreven voor ' . $player['tournament_name'], $html, ['player_id' => $playerId]);
+    MailQueue::enqueue($db, 'staff_added_notice', (string)$player['email'], 'Je bent ingeschreven voor ' . $player['tournament_name'], ['player_id' => $playerId], (int)$player['tournament_id'], $userId);
 }
 
 /** A sponsor website: empty, or an http(s) URL. Anything else (such as `javascript:`) is a 422. */
@@ -847,6 +831,20 @@ function assertSponsorPlayerCapacity(PDO $db, int $sponsorId, int $tournamentId,
 
 try {
     $db = Database::connect();
+
+    // Under PHP-FPM, mail queued by this request gets one send attempt after the response has
+    // gone out, so a confirmation does not wait for the next cron run. Elsewhere (mod_php) the
+    // response would wait for it, so it is left to bin/send-mail.php.
+    register_shutdown_function(static function () use ($db): void {
+        $jobs = MailQueue::enqueuedInThisRequest();
+        if ($jobs === [] || !function_exists('fastcgi_finish_request') || $db->inTransaction()) return;
+        fastcgi_finish_request();
+        try {
+            (new MailQueue($db))->run(20, null, $jobs);
+        } catch (Throwable $error) {
+            error_log('send-mail after response failed: ' . $error->getMessage());
+        }
+    });
 
     if ($method === 'GET' && $path === '/api/spotify/search') {
         RateLimiter::check($db, 'spotify-search', Http::ip(), 30, 5);
@@ -930,20 +928,18 @@ try {
             $statement->execute([$email]);
             $account = $statement->fetch();
             if ($account) {
-                $token = bin2hex(random_bytes(32));
+                // The usable token is issued by bin/send-mail.php when it sends the email; until
+                // then the row holds the hash of a token nobody knows.
                 $expiresAt = (new DateTimeImmutable('+30 minutes'))->format('Y-m-d H:i:s');
                 $db->beginTransaction();
                 $db->prepare('UPDATE staff_password_resets SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL')
                     ->execute([(int)$account['id']]);
                 $db->prepare('INSERT INTO staff_password_resets (user_id, token_hash, expires_at) VALUES (?, ?, ?)')
-                    ->execute([(int)$account['id'], hash('sha256', $token), $expiresAt]);
+                    ->execute([(int)$account['id'], hash('sha256', bin2hex(random_bytes(32))), $expiresAt]);
                 $resetId = (int)$db->lastInsertId();
+                MailQueue::enqueue($db, 'staff_password_reset', (string)$account['email'], 'Herstel je Matchpoint-wachtwoord', ['password_reset_id' => $resetId], null, null);
+                Audit::record($db, 'auth.password_reset_requested', 'user', (int)$account['id'], null, null, ['mail_status' => 'queued']);
                 $db->commit();
-
-                $resetUrl = Urls::frontend('/beheer/wachtwoord-herstellen?token=' . $token);
-                $html = '<h1>Nieuw wachtwoord instellen</h1><p>Hallo ' . htmlspecialchars($account['name']) . ', er is gevraagd om het wachtwoord van je Matchpoint-account te herstellen.</p><p><a href="' . htmlspecialchars($resetUrl) . '">Stel een nieuw wachtwoord in</a></p><p>Deze eenmalige link is 30 minuten geldig. Heb je dit niet aangevraagd? Dan hoef je niets te doen.</p>';
-                $mailStatus = sendTransactionalEmail($db, null, null, 'staff_password_reset', $account['email'], 'Herstel je Matchpoint-wachtwoord', $html, ['password_reset_id' => $resetId, 'expires_at' => $expiresAt]);
-                Audit::record($db, 'auth.password_reset_requested', 'user', (int)$account['id'], null, null, ['mail_status' => $mailStatus]);
             }
         }
         Http::json(['sent' => true], 202);
@@ -982,10 +978,9 @@ try {
             ->execute([(int)$reset['id']]);
         $db->prepare('DELETE FROM user_sessions WHERE user_id = ?')->execute([(int)$reset['user_id']]);
         Audit::record($db, 'auth.password_reset_completed', 'user', (int)$reset['user_id'], (int)$reset['user_id']);
-        $db->commit();
         // Tell the owner, so a reset they did not ask for does not go unnoticed. No link or token.
-        $changedHtml = '<h1>Wachtwoord gewijzigd</h1><p>Hallo ' . htmlspecialchars((string)$reset['name']) . ', het wachtwoord van je Matchpoint-account is zojuist gewijzigd en je bent op alle apparaten uitgelogd.</p><p>Heb je dit niet zelf gedaan? Neem dan direct contact op met een Administrator van het toernooi.</p>';
-        sendTransactionalEmail($db, null, (int)$reset['user_id'], 'staff_password_changed', (string)$reset['email'], 'Je Matchpoint-wachtwoord is gewijzigd', $changedHtml, ['user_id' => (int)$reset['user_id']]);
+        MailQueue::enqueue($db, 'staff_password_changed', (string)$reset['email'], 'Je Matchpoint-wachtwoord is gewijzigd', ['user_id' => (int)$reset['user_id']], null, (int)$reset['user_id']);
+        $db->commit();
         Http::json(['reset' => true]);
     }
 
@@ -1014,19 +1009,19 @@ try {
         $exists = $db->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
         $exists->execute([$email]);
         if ($exists->fetch()) Http::json(['error' => 'Er bestaat al een account met dit e-mailadres.'], 409);
-        $db->prepare('DELETE FROM staff_invitations WHERE email = ? AND accepted_at IS NULL')->execute([$email]);
-        $token = bin2hex(random_bytes(32));
+        // The usable token is issued by bin/send-mail.php when it sends the invitation, and the
+        // 24 hours start then; until that moment the row holds the hash of a token nobody knows.
         $expiresAt = (new DateTimeImmutable('+24 hours'))->format('Y-m-d H:i:s');
+        $db->beginTransaction();
+        $db->prepare('DELETE FROM staff_invitations WHERE email = ? AND accepted_at IS NULL')->execute([$email]);
         $db->prepare(
             'INSERT INTO staff_invitations (invited_by, name, email, role, token_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
-        )->execute([$user['id'], $name, $email, $role, hash('sha256', $token), $expiresAt]);
+        )->execute([$user['id'], $name, $email, $role, hash('sha256', bin2hex(random_bytes(32))), $expiresAt]);
         $invitationId = (int)$db->lastInsertId();
         Audit::record($db, 'staff.invited', 'staff_invitation', $invitationId, $user['id'], null, ['email' => $email, 'role' => $role]);
-        $acceptUrl = Urls::frontend('/beheer/uitnodiging?token=' . $token);
-        $mailStatus = sendTransactionalEmail($db, null, (int)$user['id'], 'staff_invitation', $email, 'Uitnodiging voor Matchpoint Tournament', '<h1>Je bent uitgenodigd</h1><p>Hallo ' . htmlspecialchars($name) . ', maak je ' . ($role === 'administrator' ? 'Administrator' : 'Host') . '-account aan via <a href="' . htmlspecialchars($acceptUrl) . '">deze veilige link</a>. De link is 24 uur geldig.</p>', ['invitation_id' => $invitationId, 'role' => $role]);
-        $response = ['invitation_id' => $invitationId, 'expires_at' => $expiresAt, 'email_status' => $mailStatus];
-        if (in_array(getenv('APP_ENV'), ['local', 'testing'], true)) $response['accept_url'] = $acceptUrl;
-        Http::json($response, 201);
+        MailQueue::enqueue($db, 'staff_invitation', $email, 'Uitnodiging voor Matchpoint Tournament', ['invitation_id' => $invitationId, 'role' => $role], null, (int)$user['id']);
+        $db->commit();
+        Http::json(['invitation_id' => $invitationId, 'expires_at' => $expiresAt, 'email_status' => 'queued'], 201);
     }
 
     if ($method === 'GET' && $path === '/api/admin/staff') {
@@ -1043,9 +1038,9 @@ try {
     if ($method === 'GET' && $path === '/api/admin/emails') {
         Auth::requireRole($db, ['administrator']);
         $tournamentId = max(1, (int)($_GET['tournament_id'] ?? 1));
-        $statement = $db->prepare('SELECT id, message_type, recipient_email, subject, status, sent_at, created_at FROM email_messages WHERE tournament_id = ? ORDER BY created_at DESC LIMIT 100');
+        $statement = $db->prepare('SELECT id, message_type, recipient_email, subject, status, sent_at, created_at FROM email_messages WHERE tournament_id = ? ORDER BY created_at DESC, id DESC LIMIT 100');
         $statement->execute([$tournamentId]);
-        Http::json(['messages' => $statement->fetchAll()]);
+        Http::json(['messages' => $statement->fetchAll(), 'campaigns' => MailQueue::campaigns($db, $tournamentId)]);
     }
 
     if ($method === 'GET' && $path === '/api/admin/audit-log') {
@@ -1159,9 +1154,6 @@ try {
         $playerIds = array_values(array_unique(array_filter(array_map('intval', is_array($data['player_ids'] ?? null) ? $data['player_ids'] : []))));
         if ($subject === '' || $body === '') Http::json(['error' => 'Onderwerp en bericht zijn verplicht.'], 422);
         if (strlen($subject) > 255 || strlen($body) > 10000) Http::json(['error' => 'Het onderwerp of bericht is te lang.'], 422);
-        $tournamentStatement = $db->prepare('SELECT name FROM tournaments WHERE id = ? LIMIT 1');
-        $tournamentStatement->execute([$tournamentId]);
-        $tournamentName = (string)($tournamentStatement->fetchColumn() ?: 'Matchpoint Tournament');
         $where = ["p.tournament_id = ?"];
         $parameters = [$tournamentId];
         if ($playerIds !== []) {
@@ -1181,14 +1173,22 @@ try {
         if (count($rows) > 300) Http::json(['error' => 'Een verzending mag maximaal 300 ontvangers bevatten.'], 422);
         // A preview returns the final number of recipients without sending, for the confirm dialog.
         if (!empty($data['preview'])) Http::json(['recipients' => count($rows), 'preview' => true]);
-        $counts = ['sent' => 0, 'queued' => 0, 'failed' => 0];
+        // The campaign, one job per recipient and the audit entry are stored together before
+        // anything is sent; bin/send-mail.php sends the jobs and can resume after an interruption.
+        $db->beginTransaction();
+        $db->prepare('INSERT INTO email_campaigns (tournament_id, created_by, subject, body, recipient_count) VALUES (?, ?, ?, ?, ?)')
+            ->execute([$tournamentId, $user['id'], $subject, $body, count($rows)]);
+        $campaignId = (int)$db->lastInsertId();
+        $seen = [];
         foreach ($rows as $recipient) {
-            $personalized = nl2br(htmlspecialchars(str_replace(['{naam}', '{toernooi}'], [$recipient['name'], $tournamentName], $body)));
-            $status = sendTransactionalEmail($db, $tournamentId, (int)$user['id'], 'broadcast', $recipient['email'], $subject, '<div style="line-height:1.65">' . $personalized . '</div>', ['player_id' => (int)$recipient['id']]);
-            $counts[$status] = ($counts[$status] ?? 0) + 1;
+            $address = strtolower((string)$recipient['email']);
+            if (isset($seen[$address])) continue;
+            $seen[$address] = true;
+            MailQueue::enqueue($db, 'broadcast', (string)$recipient['email'], $subject, ['player_id' => (int)$recipient['id']], $tournamentId, (int)$user['id'], $campaignId);
         }
-        Audit::record($db, 'email.broadcast_sent', 'tournament', $tournamentId, $user['id'], $tournamentId, ['recipients' => count($rows), 'subject' => $subject, 'counts' => $counts]);
-        Http::json(['recipients' => count($rows), 'counts' => $counts]);
+        Audit::record($db, 'email.broadcast_queued', 'email_campaign', $campaignId, $user['id'], $tournamentId, ['recipients' => count($seen), 'subject' => $subject]);
+        $db->commit();
+        Http::json(['campaign_id' => $campaignId, 'recipients' => count($seen), 'counts' => ['queued' => count($seen)]]);
     }
 
     if ($method === 'PATCH' && preg_match('#^/api/admin/staff/(\d+)$#', $path, $matches)) {
@@ -2059,9 +2059,9 @@ try {
         ]);
         $playerId = (int)$db->lastInsertId();
         Audit::record($db, 'player.created_manually', 'player', $playerId, $user['id'], $tournamentId, ['payment_bypassed' => true, 'sponsor_id' => $sponsorId]);
+        queueStaffAddedNotice($db, $playerId, (int)$user['id']);
         $db->commit();
-        $mailStatus = sendStaffAddedNotice($db, $playerId, (int)$user['id']);
-        Http::json(['player_id' => $playerId, 'registration_status' => 'confirmed', 'sponsor_id' => $sponsorId, 'email_status' => $mailStatus], 201);
+        Http::json(['player_id' => $playerId, 'registration_status' => 'confirmed', 'sponsor_id' => $sponsorId, 'email_status' => 'queued'], 201);
     }
 
     if ($method === 'GET' && preg_match('#^/api/admin/players/(\d+)$#', $path, $matches)) {
@@ -2621,12 +2621,10 @@ try {
             $statement->execute([$email]);
             $player = $statement->fetch();
             if ($player) {
-                $token = Auth::issuePlayerToken($db, (int)$player['id']);
-                $manageUrl = Urls::frontend('/mijn-inschrijving?token=' . $token);
+                // The link and its token are made when bin/send-mail.php sends the email.
                 $subject = 'Beheer je inschrijving voor ' . $player['tournament_name'];
-                $html = '<h1>Je persoonlijke inschrijflink</h1><p>Hallo ' . htmlspecialchars($player['name']) . ', via onderstaande knop kun je jouw inschrijving bekijken en wijzigen.</p><p><a href="' . htmlspecialchars($manageUrl) . '">Beheer mijn inschrijving</a></p><p>Deze link is eenmalig te gebruiken en 30 minuten geldig. Heb je deze e-mail niet aangevraagd, dan kun je hem negeren.</p>';
-                $mailStatus = sendTransactionalEmail($db, (int)$player['tournament_id'], null, 'player_access_link', $player['email'], $subject, $html, ['player_id' => (int)$player['id']]);
-                Audit::record($db, 'player.access_link_requested', 'player', (int)$player['id'], null, (int)$player['tournament_id'], ['email_status' => $mailStatus]);
+                MailQueue::enqueue($db, 'player_access_link', (string)$player['email'], $subject, ['player_id' => (int)$player['id']], (int)$player['tournament_id'], null);
+                Audit::record($db, 'player.access_link_requested', 'player', (int)$player['id'], null, (int)$player['tournament_id'], ['email_status' => 'queued']);
             }
         } catch (Throwable $exception) {
             error_log('Player access link failed: ' . $exception->getMessage());
@@ -2763,19 +2761,15 @@ try {
         $occupied = occupiedRegistrationSpots($db, (int)$entry['tournament_id'], $entryId);
         $reserved = reservedSponsorSpots($db, (int)$entry['tournament_id']);
         if ($occupied + $reserved >= (int)$entry['capacity']) Http::json(['error' => 'Er is nog geen publieke plek vrij om voor deze uitnodiging te reserveren.'], 409);
-        $token = bin2hex(random_bytes(32));
+        // The seat is held from now; the invitation link is made when bin/send-mail.php sends it.
         $expiresAt = (new DateTimeImmutable('+48 hours'))->format('Y-m-d H:i:s');
-        $db->prepare("UPDATE waitlist_entries SET status = 'invited', invitation_token_hash = ?, invited_at = NOW(), invitation_expires_at = ? WHERE id = ?")
-            ->execute([hash('sha256', $token), $expiresAt, $entryId]);
-        $inviteUrl = Urls::frontend('/inschrijven?uitnodiging=' . $token);
+        $db->prepare("UPDATE waitlist_entries SET status = 'invited', invitation_token_hash = NULL, invited_at = NOW(), invitation_expires_at = ? WHERE id = ?")
+            ->execute([$expiresAt, $entryId]);
         $subject = 'Er is een plek vrij voor ' . $entry['tournament_name'];
-        $html = '<h1>Je kunt je inschrijven</h1><p>Hallo ' . htmlspecialchars($entry['name']) . ', er is een plek vrijgekomen voor ' . htmlspecialchars($entry['tournament_name']) . '.</p><p><a href="' . htmlspecialchars($inviteUrl) . '">Schrijf je binnen 48 uur in</a></p>';
-        $mailStatus = sendTransactionalEmail($db, (int)$entry['tournament_id'], (int)$user['id'], 'waitlist_invitation', $entry['email'], $subject, $html, ['waitlist_entry_id' => $entryId, 'expires_at' => $expiresAt]);
-        Audit::record($db, 'waitlist.invited', 'waitlist_entry', $entryId, $user['id'], (int)$entry['tournament_id'], ['email_status' => $mailStatus]);
+        MailQueue::enqueue($db, 'waitlist_invitation', (string)$entry['email'], $subject, ['waitlist_entry_id' => $entryId, 'expires_at' => $expiresAt], (int)$entry['tournament_id'], (int)$user['id']);
+        Audit::record($db, 'waitlist.invited', 'waitlist_entry', $entryId, $user['id'], (int)$entry['tournament_id'], ['email_status' => 'queued']);
         $db->commit();
-        $response = ['invited' => true, 'expires_at' => $expiresAt, 'email_status' => $mailStatus];
-        if (getenv('APP_ENV') === 'local') $response['invite_url'] = $inviteUrl;
-        Http::json($response);
+        Http::json(['invited' => true, 'expires_at' => $expiresAt, 'email_status' => 'queued']);
     }
 
     if ($method === 'DELETE' && preg_match('#^/api/admin/waitlist/(\d+)$#', $path, $matches)) {

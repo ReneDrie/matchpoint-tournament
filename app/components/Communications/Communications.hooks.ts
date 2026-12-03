@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { API_URL } from "../shared/config";
-import type { EmailMessage, Player, StaffUser } from "../shared/types";
+import type { EmailCampaign, EmailMessage, Player, StaffUser } from "../shared/types";
 
 type RecipientFilter = "confirmed" | "all" | "checked_in";
 
@@ -21,6 +21,7 @@ export function useCommunications({
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [messages, setMessages] = useState<EmailMessage[]>([]);
+  const [campaigns, setCampaigns] = useState<EmailCampaign[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -36,20 +37,35 @@ export function useCommunications({
   );
   const recipients = selected.length ? eligible.filter((player) => selected.includes(player.id)) : eligible;
 
+  const fetchLog = (): Promise<{ messages: EmailMessage[]; campaigns?: EmailCampaign[] } | null> =>
+    fetch(`${API_URL}/api/admin/emails?tournament_id=${tournamentId}`, { credentials: "include" }).then((response) =>
+      response.ok ? response.json() : null,
+    );
+  const apply = (result: { messages: EmailMessage[]; campaigns?: EmailCampaign[] } | null) => {
+    if (!result) return;
+    setMessages(result.messages);
+    setCampaigns(result.campaigns ?? []);
+  };
+
   async function load() {
-    const response = await fetch(`${API_URL}/api/admin/emails?tournament_id=${tournamentId}`, {
-      credentials: "include",
-    });
-    if (response.ok) setMessages((await response.json()).messages);
+    apply(await fetchLog());
   }
 
+  const sending = campaigns.some((campaign) => campaign.queued > 0);
+
   useEffect(() => {
-    void fetch(`${API_URL}/api/admin/emails?tournament_id=${tournamentId}`, { credentials: "include" }).then(
-      async (response) => {
-        if (response.ok) setMessages((await response.json()).messages);
-      },
-    );
+    void fetchLog().then(apply);
+    // fetchLog and apply only depend on tournamentId.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tournamentId]);
+
+  // While a broadcast is being sent, follow its progress.
+  useEffect(() => {
+    if (!sending) return;
+    const timer = window.setInterval(() => void fetchLog().then(apply), 15_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sending, tournamentId]);
 
   function changeFilter(value: string) {
     setFilter(value as RecipientFilter);
@@ -95,7 +111,11 @@ export function useCommunications({
       const response = await post({});
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Verzenden is niet gelukt.");
-      setNotice(`${result.recipients} e-mail${result.recipients === 1 ? "" : "s"} aangeboden aan Brevo.`);
+      setNotice(
+        `${result.recipients} e-mail${result.recipients === 1 ? " staat" : "s staan"} in de wachtrij en ${
+          result.recipients === 1 ? "wordt" : "worden"
+        } binnen enkele minuten verstuurd.`,
+      );
       setSubject("");
       setBody("");
       setSelected([]);
@@ -119,6 +139,7 @@ export function useCommunications({
     body,
     setBody,
     messages,
+    campaigns,
     busy,
     error,
     notice,

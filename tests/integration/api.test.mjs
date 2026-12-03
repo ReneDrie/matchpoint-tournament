@@ -102,8 +102,15 @@ function applySqlFile(path) {
   );
 }
 
+/** Runs the mail worker once, as cron would; it prints one summary line. */
+function sendMail(...args) {
+  return php("api-test", "php", "bin/send-mail.php", ...args);
+}
+
+/** Every email the worker sent. Requests only queue mail, so this first runs the worker. */
 function outbox() {
-  return compose("exec", "-T", "api-test", "cat", "/tmp/matchpoint-mail-outbox.jsonl")
+  sendMail();
+  return compose("exec", "-T", "api-test", "sh", "-c", "cat /tmp/matchpoint-mail-outbox.jsonl 2>/dev/null || true")
     .trim()
     .split("\n")
     .filter(Boolean)
@@ -239,7 +246,7 @@ async function createHost(admin, email) {
     json: { name: "Bracket Host", email, role: "host" },
   });
   assert.equal(invitation.response.status, 201, JSON.stringify(invitation.payload));
-  const token = new URL(invitation.payload.accept_url).searchParams.get("token");
+  const token = linkToken(lastMail("staff_invitation", email));
   const accepted = await request("/api/auth/invitations/accept", {
     method: "POST",
     json: { token, password: "BracketHost2027!" },
@@ -370,7 +377,9 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
         json: { name: "Integration Host", email: "integration-host@matchpoint.test", role: "host" },
       });
       assert.equal(invitation.response.status, 201);
-      const token = new URL(invitation.payload.accept_url).searchParams.get("token");
+      assert.equal(invitation.payload.email_status, "queued");
+      assert.equal(invitation.payload.accept_url, undefined);
+      const token = linkToken(lastMail("staff_invitation", "integration-host@matchpoint.test"));
       assert.equal(token?.length, 64);
 
       const accepted = await request("/api/auth/invitations/accept", {
@@ -2239,12 +2248,17 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
         const email = adminCredentials.email;
         const mailsBefore = () =>
           outbox().filter((entry) => entry.message_type === "staff_password_reset" && entry.recipient === email).length;
+        const queued = () =>
+          Number(sql(`SELECT COUNT(*) FROM email_jobs WHERE type = 'staff_password_reset' AND recipient = '${email}'`));
         const before = mailsBefore();
+        const queuedBefore = queued();
         for (let attempt = 1; attempt <= 4; attempt++) {
           const result = await request("/api/auth/password-reset/request", { method: "POST", json: { email } });
           assert.equal(result.response.status, 202);
         }
-        assert.equal(mailsBefore(), before + 3, "de vierde aanvraag verstuurt geen mail");
+        assert.equal(queued(), queuedBefore + 3, "de vierde aanvraag zet geen mail klaar");
+        // Each request replaces the previous link, so only the newest email is actually sent.
+        assert.equal(mailsBefore(), before + 1);
 
         // After the window the owner gets a new mail.
         sql(
@@ -2252,7 +2266,7 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
         );
         const later = await request("/api/auth/password-reset/request", { method: "POST", json: { email } });
         assert.equal(later.response.status, 202);
-        assert.equal(mailsBefore(), before + 4);
+        assert.equal(mailsBefore(), before + 2);
 
         const token = linkToken(lastMail("staff_password_reset", email));
         const completed = await request("/api/auth/password-reset/complete", {
@@ -2333,7 +2347,7 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
           json: { name: "Lifecycle Admin", email: "lifecycle-admin@matchpoint.test", role: "administrator" },
         });
         assert.equal(invitation.response.status, 201, JSON.stringify(invitation.payload));
-        const secondToken = new URL(invitation.payload.accept_url).searchParams.get("token");
+        const secondToken = linkToken(lastMail("staff_invitation", "lifecycle-admin@matchpoint.test"));
         await request("/api/auth/invitations/accept", {
           method: "POST",
           json: { token: secondToken, password: "SecondAdmin2027!" },
@@ -2390,6 +2404,7 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
           csrf: fresh.csrf,
           json: { name: "Revoked Host", email: "revoked-host@matchpoint.test", role: "host" },
         });
+        const pendingToken = linkToken(lastMail("staff_invitation", "revoked-host@matchpoint.test"));
         const hostAgain = await login({ email: "lifecycle-host@matchpoint.test", password: "BracketHost2027!" });
         const hostRevokes = await request(`/api/admin/staff/invitations/${pending.payload.invitation_id}`, {
           method: "DELETE",
@@ -2403,7 +2418,6 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
           csrf: fresh.csrf,
         });
         assert.equal(revokeInvite.response.status, 200);
-        const pendingToken = new URL(pending.payload.accept_url).searchParams.get("token");
         const acceptRevoked = await request("/api/auth/invitations/accept", {
           method: "POST",
           json: { token: pendingToken, password: "RevokedHost2027!" },
@@ -2846,6 +2860,218 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       const runsBefore = maintenanceRuns();
       assert.equal(maintenance().status, 0);
       assert.equal(maintenanceRuns(), runsBefore);
+    });
+
+    // ---------- email queue (bin/send-mail.php) ----------
+    const fakeBrevo = (status) =>
+      compose(
+        "exec",
+        "-T",
+        "api-test",
+        "sh",
+        "-c",
+        status === null
+          ? "rm -f /tmp/matchpoint-fake-brevo.json"
+          : `printf '{"status": ${status}}' > /tmp/matchpoint-fake-brevo.json`,
+      );
+    const jobOf = (email, type) =>
+      sql(
+        `SELECT CONCAT_WS('|', status, attempts, payload_json) FROM email_jobs WHERE recipient = '${email}' AND type = '${type}' ORDER BY id DESC LIMIT 1`,
+      );
+    const mailsTo = (email, type) => outbox().filter((mail) => mail.recipient === email && mail.message_type === type);
+
+    await t.test("mail queue: a request only queues; without a Brevo key the mail stays queued", async () => {
+      sendMail(); // Settle what earlier tests queued.
+      const admin = await asAdmin();
+      const email = "queued-notice@matchpoint.test";
+      try {
+        const added = await admin("/api/admin/players", "POST", staffPlayer(email));
+        assert.equal(added.response.status, 201, JSON.stringify(added.payload));
+        assert.equal(added.payload.email_status, "queued");
+        const id = playerId(email);
+        // Ids only: no token or link is stored with the job.
+        assert.equal(jobOf(email, "staff_added_notice"), `queued|0|{"player_id": ${id}}`);
+        assert.equal(sql(`SELECT status FROM email_messages WHERE recipient_email = '${email}'`), "queued");
+
+        const off = php("-e", "BREVO_FAKE=false", "api-test", "php", "bin/send-mail.php");
+        assert.equal(off.status, 0, off.output);
+        assert.match(off.output, /brevo=off/);
+        assert.equal(jobOf(email, "staff_added_notice"), `queued|0|{"player_id": ${id}}`);
+
+        const run = sendMail();
+        assert.equal(run.status, 0, run.output);
+        assert.match(run.output, /send-mail summaries=\d+ sent=\d+ .* queued=0 ms=\d+/);
+        assert.match(jobOf(email, "staff_added_notice"), /^sent\|1\|/);
+        assert.equal(
+          sql(`SELECT CONCAT(status, '|', sent_at IS NOT NULL) FROM email_messages WHERE recipient_email = '${email}'`),
+          "sent|1",
+        );
+        // The link is made at send time and works.
+        const mails = mailsTo(email, "staff_added_notice");
+        assert.equal(mails.length, 1);
+        assert.equal((await request(`/api/players/me?token=${linkToken(mails[0])}`)).response.status, 200);
+      } finally {
+        sql(`DELETE FROM players WHERE email = '${email}'`);
+      }
+    });
+
+    await t.test("mail queue: Brevo 503 is retried with backoff and delivered once after recovery", async () => {
+      const admin = await asAdmin();
+      const email = "brevo-outage@matchpoint.test";
+      const due = () =>
+        sql(
+          `UPDATE email_jobs SET next_attempt_at = UTC_TIMESTAMP() WHERE recipient = '${email}' AND status = 'queued'`,
+        );
+      try {
+        fakeBrevo(503);
+        assert.equal((await admin("/api/admin/players", "POST", staffPlayer(email))).response.status, 201);
+        assert.match(sendMail().output, /retried=1/);
+        assert.match(jobOf(email, "staff_added_notice"), /^queued\|1\|/);
+        assert.match(sql(`SELECT last_error FROM email_jobs WHERE recipient = '${email}'`), /503/);
+        // Not due yet: a run right away does not try again.
+        sendMail();
+        assert.match(jobOf(email, "staff_added_notice"), /^queued\|1\|/);
+        due();
+        sendMail();
+        assert.match(jobOf(email, "staff_added_notice"), /^queued\|2\|/);
+        const wait = Number(
+          sql(
+            `SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), next_attempt_at) FROM email_jobs WHERE recipient = '${email}'`,
+          ),
+        );
+        assert.ok(wait > 100 && wait <= 120, `second retry waits two minutes, not ${wait}s`);
+
+        fakeBrevo(null);
+        due();
+        sendMail();
+        assert.match(jobOf(email, "staff_added_notice"), /^sent\|3\|/);
+        sendMail();
+        assert.equal(mailsTo(email, "staff_added_notice").length, 1);
+
+        // A lasting outage: after the fifth attempt the mail is marked failed.
+        fakeBrevo(503);
+        sql("DELETE FROM rate_limits");
+        const reset = await request("/api/auth/password-reset/request", {
+          method: "POST",
+          json: { email: adminCredentials.email },
+        });
+        assert.equal(reset.response.status, 202);
+        for (let attempt = 0; attempt < 5; attempt++) {
+          sql(
+            `UPDATE email_jobs SET next_attempt_at = UTC_TIMESTAMP() WHERE type = 'staff_password_reset' AND status = 'queued'`,
+          );
+          sendMail();
+        }
+        assert.equal(
+          sql(
+            `SELECT CONCAT(j.status, '|', j.attempts, '|', m.status) FROM email_jobs j JOIN email_messages m ON m.id = j.email_message_id WHERE j.type = 'staff_password_reset' ORDER BY j.id DESC LIMIT 1`,
+          ),
+          "failed|5|failed",
+        );
+      } finally {
+        fakeBrevo(null);
+        sql(`DELETE FROM players WHERE email = '${email}'`);
+        sql("DELETE FROM rate_limits");
+      }
+    });
+
+    await t.test("broadcast: the campaign is audited first and an interrupted worker sends nobody twice", async () => {
+      sendMail();
+      const admin = await asAdmin();
+      const emails = [1, 2, 3, 4, 5].map((n) => `campaign-${n}@matchpoint.test`);
+      try {
+        for (const email of emails) {
+          assert.equal((await admin("/api/admin/players", "POST", staffPlayer(email))).response.status, 201);
+        }
+        sendMail(); // The staff-added notices.
+        const sent = await admin("/api/admin/emails/broadcast", "POST", {
+          tournament_id: 1,
+          subject: "Campagnetest",
+          body: "Hallo {naam}",
+          filter: "confirmed",
+          player_ids: emails.map(playerId),
+        });
+        assert.equal(sent.response.status, 200, JSON.stringify(sent.payload));
+        const campaignId = sent.payload.campaign_id;
+        assert.deepEqual(sent.payload.counts, { queued: 5 });
+        // Audit entry and every job exist before anything is sent.
+        assert.equal(
+          sql(`SELECT COUNT(*) FROM audit_log WHERE action = 'email.broadcast_queued' AND entity_id = ${campaignId}`),
+          "1",
+        );
+        assert.equal(
+          sql(`SELECT COUNT(*) FROM email_jobs WHERE campaign_id = ${campaignId} AND status = 'queued'`),
+          "5",
+        );
+
+        // The worker stops after two emails.
+        assert.match(sendMail("--max=2").output, /sent=2 /);
+        // A worker that died while sending: that email may have gone out, so it is not sent again.
+        sql(
+          `UPDATE email_jobs SET status = 'sending', attempts = 1, sending_started_at = UTC_TIMESTAMP() - INTERVAL 10 MINUTE WHERE campaign_id = ${campaignId} AND status = 'queued' ORDER BY id LIMIT 1`,
+        );
+        // A worker that died after claiming but before sending: the claim lapses and the job is sent.
+        sql(
+          `UPDATE email_jobs SET claimed_until = UTC_TIMESTAMP() - INTERVAL 1 SECOND WHERE campaign_id = ${campaignId} AND status = 'queued' ORDER BY id LIMIT 1`,
+        );
+        const resumed = sendMail();
+        assert.match(resumed.output, /sent=2 .*interrupted=1 /);
+
+        const counts = Object.fromEntries(emails.map((email) => [email, mailsTo(email, "broadcast").length]));
+        assert.ok(
+          Object.values(counts).every((count) => count <= 1),
+          JSON.stringify(counts),
+        );
+        assert.equal(
+          Object.values(counts).reduce((sum, count) => sum + count, 0),
+          4,
+        );
+
+        const log = await admin("/api/admin/emails?tournament_id=1", "GET");
+        const campaign = log.payload.campaigns.find((entry) => entry.id === campaignId);
+        assert.deepEqual(
+          {
+            queued: campaign.queued,
+            sent: campaign.sent,
+            failed: campaign.failed,
+            recipients: campaign.recipient_count,
+          },
+          { queued: 0, sent: 4, failed: 1, recipients: 5 },
+        );
+      } finally {
+        sql(`DELETE FROM email_campaigns WHERE subject = 'Campagnetest'`);
+        sql(`DELETE FROM players WHERE email LIKE 'campaign-%@matchpoint.test'`);
+      }
+    });
+
+    await t.test("daily summary: two runs after the time send one email with counts only", async () => {
+      const original = sql(
+        "SELECT CONCAT_WS('|', daily_summary_email, daily_summary_time) FROM tournaments WHERE id = 1",
+      );
+      const summaries = (email) => mailsTo(email, "daily_summary").length;
+      try {
+        sql("DELETE FROM email_jobs WHERE dedupe_key LIKE 'daily_summary:1:%'");
+        sql("UPDATE tournaments SET daily_summary_email = NULL WHERE id = 1");
+        sendMail();
+        assert.equal(sql("SELECT COUNT(*) FROM email_jobs WHERE dedupe_key LIKE 'daily_summary:1:%'"), "0");
+
+        sql(
+          "UPDATE tournaments SET daily_summary_email = 'summary@matchpoint.test', daily_summary_time = '00:00:00' WHERE id = 1",
+        );
+        assert.match(sendMail().output, /summaries=1 /);
+        assert.match(sendMail().output, /summaries=0 /);
+        const mails = mailsTo("summary@matchpoint.test", "daily_summary");
+        assert.equal(mails.length, 1);
+        assert.match(
+          mails[0].html,
+          /Nieuwe inschrijvingen.*Betalingen ontvangen.*Annuleringen.*Aanmeldingen wachtlijst.*Mislukte e-mails/s,
+        );
+        assert.doesNotMatch(mails[0].html, /@|href=/);
+        assert.equal(summaries("summary@matchpoint.test"), 1);
+      } finally {
+        const [email, time] = original.split("|");
+        sql(`UPDATE tournaments SET daily_summary_email = '${email}', daily_summary_time = '${time}' WHERE id = 1`);
+      }
     });
 
     await t.test("requires CSRF for logout and revokes the session", async () => {

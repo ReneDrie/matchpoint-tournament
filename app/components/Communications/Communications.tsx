@@ -6,7 +6,13 @@ import { useCommunications } from "./Communications.hooks";
 function statusLabel(status: string) {
   return (
     (
-      { sent: "Verzonden", delivered: "Afgeleverd", queued: "In wachtrij", failed: "Mislukt" } as Record<string, string>
+      {
+        sent: "Verzonden",
+        delivered: "Afgeleverd",
+        queued: "In wachtrij",
+        failed: "Mislukt",
+        cancelled: "Vervallen",
+      } as Record<string, string>
     )[status] ?? status
   );
 }
@@ -105,6 +111,45 @@ export function Communications({
           </div>
         </div>
       </section>
+      {mail.campaigns.length > 0 && (
+        <section className="panel full">
+          <div className="table-heading">
+            <div>
+              <p>VERZENDINGEN</p>
+              <h2>Voortgang</h2>
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Onderwerp</th>
+                  <th>Ontvangers</th>
+                  <th>In wachtrij</th>
+                  <th>Verzonden</th>
+                  <th>Mislukt</th>
+                  <th>Datum</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mail.campaigns.map((campaign) => (
+                  <tr key={campaign.id}>
+                    <td>{campaign.subject}</td>
+                    <td>{campaign.recipient_count}</td>
+                    <td>{campaign.queued}</td>
+                    <td>{campaign.sent}</td>
+                    <td>
+                      {campaign.failed}
+                      {campaign.cancelled > 0 && <small> (+{campaign.cancelled} vervallen)</small>}
+                    </td>
+                    <td>{new Date(`${campaign.created_at.replace(" ", "T")}Z`).toLocaleString("nl-NL")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       <section className="panel full">
         <div className="table-heading">
           <div>

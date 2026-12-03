@@ -51,13 +51,7 @@ export function useStaffAccounts(user: StaffUser) {
     setName("");
     setEmail("");
     setRole("host");
-    setNotice(
-      result.email_status === "sent"
-        ? "De uitnodiging is verstuurd."
-        : result.accept_url
-          ? `Uitnodiging klaargezet. Lokale testlink: ${result.accept_url}`
-          : "De uitnodiging staat klaar voor verzending.",
-    );
+    setNotice("De uitnodiging staat in de wachtrij en wordt binnen enkele minuten verstuurd.");
     setBusy(false);
     await load();
   }
