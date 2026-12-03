@@ -37,3 +37,12 @@ Failed-login audit entries SHALL only store the attempted identifier when it is 
 
 - **WHEN** a login fails with `Hunter2!secret` in the email field
 - **THEN** the audit entry stores no identifier
+
+### Requirement: Entries carry their edition
+
+Every audit entry about edition data, including check-in and check-out, SHALL store the edition so that filtering by edition shows it.
+
+#### Scenario: Check-in entry
+
+- **WHEN** a Host checks a participant in
+- **THEN** the audit entry is found when filtering on that edition

@@ -234,7 +234,7 @@ Na iedere afgeronde implementatiestap:
 
 ## Werkvoorraad (OpenSpec)
 
-Gearchiveerd op 30 november 2026, met hun eisen overgenomen in `openspec/specs/`: `harden-secure-links`, `protect-live-bracket`, `harden-registration-checkout`, `harden-staff-security` en `fix-event-day-displays` (zie `openspec/changes/archive/`). `transip-static-deployment` en `production-operations` blijven open tot hun laatste taken zijn gedaan.
+Gearchiveerd op 30 november 2026, met hun eisen overgenomen in `openspec/specs/`: `harden-secure-links`, `protect-live-bracket`, `harden-registration-checkout`, `harden-staff-security` en `fix-event-day-displays` (zie `openspec/changes/archive/`). Op 3 december 2026 volgden `host-view-resilience`, `scheduled-maintenance` (nieuwe specificatie `maintenance-jobs`) en `fix-crm-consistency`. `transip-static-deployment` en `production-operations` blijven open tot hun laatste taken zijn gedaan.
 
 In de aanbevolen volgorde (`docs/OPENSPEC_GAP_ANALYSIS.md`):
 
