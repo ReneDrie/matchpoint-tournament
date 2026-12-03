@@ -58,7 +58,15 @@ export function useSchedule(tournamentId: number, user: StaffUser) {
     () => data?.matches.filter((entry) => entry.scheduled_at && entry.court_id) ?? [],
     [data],
   );
-  const unscheduled = useMemo(() => data?.matches.filter((entry) => !entry.scheduled_at) ?? [], [data]);
+  // Byes and finished matches need no slot.
+  const unscheduled = useMemo(
+    () =>
+      data?.matches.filter(
+        (entry) =>
+          !entry.scheduled_at && entry.status !== "complete" && !entry.player_one_is_bye && !entry.player_two_is_bye,
+      ) ?? [],
+    [data],
+  );
   const globalItems = useMemo(() => data?.items.filter((entry) => entry.is_tournament_wide) ?? [], [data]);
 
   async function plan(payload: Record<string, unknown>) {
@@ -91,6 +99,14 @@ export function useSchedule(tournamentId: number, user: StaffUser) {
       body: JSON.stringify(payload),
     });
     if (success) setMatch(null);
+  }
+
+  /** Swaps the court and time of two planned entries (drag and drop, or the move buttons). */
+  async function swap(first: ScheduleRef, second: ScheduleRef) {
+    await request(`/api/admin/tournaments/${tournamentId}/schedule/swap`, {
+      method: "POST",
+      body: JSON.stringify({ first, second }),
+    });
   }
 
   async function drop(target: ScheduleRef) {
@@ -128,5 +144,6 @@ export function useSchedule(tournamentId: number, user: StaffUser) {
     deleteItem,
     saveMatch,
     drop,
+    swap,
   };
 }

@@ -156,7 +156,15 @@ export type ScheduleData = {
   courts: Court[];
   round_count: number;
   tournament: { starts_at: string; break_every_minutes: number; break_duration_minutes: number };
-  conflicts: { type: "court" | "player"; message: string; court_id?: number; player_id?: number }[];
+  conflicts: {
+    type: "court" | "player" | "break" | "feeder";
+    message: string;
+    court_id?: number;
+    player_id?: number;
+    match_id?: number;
+  }[];
+  /** Proposed "Plan nu" start per round: the end of the previous round's last planned match. */
+  round_default_starts: Record<string, string>;
 };
 
 export type PresentationSlide = {

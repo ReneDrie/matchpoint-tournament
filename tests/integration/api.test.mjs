@@ -1997,6 +1997,150 @@ test("critical payment and authorization flows", { timeout: 180_000 }, async (t)
       sql(`DELETE FROM tournaments WHERE id = ${DISPLAY}`);
     });
 
+    // ---------- schedule planning (edition 5: 40 players in a 64 draw) ----------
+    const PLANNING = 5;
+
+    await t.test(
+      "planning: Plan nu skips byes, continues after the previous round and carries the break cadence",
+      async () => {
+        sql("DELETE FROM rate_limits");
+        const admin = await login(adminCredentials);
+        const write = (path, method, json) => request(path, { method, cookie: admin.cookie, csrf: admin.csrf, json });
+        sql(`INSERT INTO tournaments (id, name, slug, status, starts_at, registration_deadline_at, venue_name, venue_address, capacity, break_every_minutes, break_duration_minutes)
+        VALUES (${PLANNING}, 'Planning Open', 'planning-open', 'draft', '2028-05-01 10:00:00', '2028-04-20 10:00:00', 'TVA Arkel', 'Hoefpad 5', 64, 30, 5)`);
+        sql(
+          `INSERT INTO courts (tournament_id, name, is_active, sort_order) VALUES (${PLANNING}, 'Baan A', 1, 1), (${PLANNING}, 'Baan B', 1, 2)`,
+        );
+        sql(`INSERT INTO players (tournament_id, name, email, phone, date_of_birth, age_verified_at, knltb_number, entrance_song_query, registration_status, privacy_version, privacy_accepted_at, terms_version, terms_accepted_at)
+        WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 40)
+        SELECT ${PLANNING}, CONCAT('Planner ', LPAD(n, 2, '0')), CONCAT('planner', n, '@matchpoint.test'), '+31600000000', '1990-01-01', NOW(), '1', 'x', 'confirmed', 'v', NOW(), 'v', NOW() FROM seq`);
+        const players = sql(`SELECT id FROM players WHERE tournament_id = ${PLANNING} ORDER BY name`)
+          .split("\n")
+          .map(Number);
+        const courts = sql(`SELECT id FROM courts WHERE tournament_id = ${PLANNING} ORDER BY sort_order`)
+          .split("\n")
+          .map(Number);
+        // Positions 1-16: players (8 real matches). Positions 17-64: a player on odd, a bye on even (24 byes).
+        const slots = [];
+        let next = 0;
+        for (let position = 1; position <= 64; position++) {
+          const player = position <= 16 || position % 2 === 1 ? players[next++] : null;
+          slots.push({ position, player_id: player, is_bye: player === null });
+        }
+        assert.equal(
+          (await write(`/api/admin/tournaments/${PLANNING}/draw`, "PUT", { version: 0, slots })).response.status,
+          200,
+        );
+        const published = await write(`/api/admin/tournaments/${PLANNING}/draw/publish`, "POST");
+        assert.equal(published.response.status, 200, JSON.stringify(published.payload));
+        sql(`UPDATE matches SET duration_minutes = 10 WHERE tournament_id = ${PLANNING}`);
+
+        // A Host cannot plan.
+        const host = await createHost(admin, "planning-host@matchpoint.test");
+        const hostPlan = await request(`/api/admin/tournaments/${PLANNING}/schedule/plan`, {
+          method: "POST",
+          cookie: host.cookie,
+          csrf: host.csrf,
+          json: {
+            round_number: 1,
+            starts_at: "2028-05-01T10:00",
+            first_court_id: courts[0],
+            second_court_id: courts[1],
+          },
+        });
+        assert.equal(hostPlan.response.status, 403);
+
+        // Round 1: only the 8 playable matches get a slot; the 24 byes stay unplanned.
+        const round1 = await write(`/api/admin/tournaments/${PLANNING}/schedule/plan`, "POST", {
+          round_number: 1,
+          starts_at: "2028-05-01T10:00",
+          first_court_id: courts[0],
+          second_court_id: courts[1],
+        });
+        assert.equal(round1.response.status, 200, JSON.stringify(round1.payload));
+        const r1 = round1.payload.matches.filter((match) => match.round_number === 1);
+        const planned1 = r1.filter((match) => match.scheduled_at);
+        assert.equal(planned1.length, 8);
+        assert.ok(planned1.every((match) => !match.player_one_is_bye && !match.player_two_is_bye));
+        assert.equal(r1.filter((match) => match.player_one_is_bye || match.player_two_is_bye).length, 24);
+        // 4 waves of 10 minutes: break after the third wave (30 minutes), round 1 ends at 10:45.
+        const breaks1 = round1.payload.items
+          .filter((item) => item.title === "Pauze · Ronde 1")
+          .map((item) => item.starts_at);
+        assert.deepEqual(breaks1, ["2028-05-01 10:30:00"]);
+        assert.equal(round1.payload.round_default_starts["2"], "2028-05-01 10:45:00");
+        assert.equal(round1.payload.round_default_starts["1"], "2028-05-01 10:00:00");
+
+        // Round 2 at the proposed start: 10 minutes since the break already count, so its first
+        // break comes after two waves (11:05), not three.
+        const round2 = await write(`/api/admin/tournaments/${PLANNING}/schedule/plan`, "POST", {
+          round_number: 2,
+          starts_at: "2028-05-01T10:45",
+          first_court_id: courts[0],
+          second_court_id: courts[1],
+        });
+        assert.equal(round2.response.status, 200, JSON.stringify(round2.payload));
+        const breaks2 = round2.payload.items
+          .filter((item) => item.title === "Pauze · Ronde 2")
+          .map((item) => item.starts_at);
+        assert.equal(breaks2[0], "2028-05-01 11:05:00");
+        assert.equal(
+          round2.payload.matches.filter((match) => match.round_number === 2 && match.scheduled_at).length,
+          16,
+        );
+        assert.deepEqual(round2.payload.conflicts, []);
+      },
+    );
+
+    await t.test("planning: every conflict type is reported, including all overlaps on one court", async () => {
+      sql("DELETE FROM rate_limits");
+      const admin = await login(adminCredentials);
+      const schedule = async () =>
+        (await request(`/api/admin/tournaments/${PLANNING}/schedule`, { cookie: admin.cookie })).payload;
+      const matchId = (round, position) =>
+        Number(
+          sql(
+            `SELECT id FROM matches WHERE tournament_id = ${PLANNING} AND round_number = ${round} AND bracket_position = ${position}`,
+          ),
+        );
+      const courtA = Number(sql(`SELECT id FROM courts WHERE tournament_id = ${PLANNING} AND name = 'Baan A'`));
+      const courtB = Number(sql(`SELECT id FROM courts WHERE tournament_id = ${PLANNING} AND name = 'Baan B'`));
+
+      // Three matches on court A at 12:00: three overlapping pairs.
+      for (const position of [13, 14, 15]) {
+        sql(
+          `UPDATE matches SET court_id = ${courtA}, scheduled_at = '2028-05-01 12:00:00' WHERE id = ${matchId(2, position)}`,
+        );
+      }
+      // A match during the 10:30 break.
+      sql(`UPDATE matches SET court_id = ${courtB}, scheduled_at = '2028-05-01 10:32:00' WHERE id = ${matchId(2, 16)}`);
+      // Round 2 W1 (fed by round 1 W1 and W2, 10:00-10:10) starts at 10:05.
+      sql(`UPDATE matches SET court_id = ${courtB}, scheduled_at = '2028-05-01 10:05:00' WHERE id = ${matchId(2, 1)}`);
+      // The player of the bye at round 1 W9 also plays round 2 W5: schedule both at once, on two courts.
+      sql(`UPDATE matches SET court_id = ${courtA}, scheduled_at = '2028-05-01 13:00:00' WHERE id = ${matchId(1, 9)}`);
+      sql(`UPDATE matches SET court_id = ${courtB}, scheduled_at = '2028-05-01 13:00:00' WHERE id = ${matchId(2, 5)}`);
+
+      const { conflicts } = await schedule();
+      const byType = (type) => conflicts.filter((conflict) => conflict.type === type);
+      // Every pair among the three, not only neighbours: W13-W14, W13-W15 and W14-W15.
+      const pairs = byType("court")
+        .map((conflict) => (conflict.message.match(/Ronde 2 · W1[345]/g) ?? []).sort().join(" + "))
+        .filter((pair) => pair.includes("+"));
+      assert.deepEqual(pairs.sort(), [
+        "Ronde 2 · W13 + Ronde 2 · W14",
+        "Ronde 2 · W13 + Ronde 2 · W15",
+        "Ronde 2 · W14 + Ronde 2 · W15",
+      ]);
+      assert.ok(byType("break").some((conflict) => conflict.match_id === matchId(2, 16)));
+      assert.ok(byType("feeder").some((conflict) => conflict.match_id === matchId(2, 1)));
+      assert.ok(byType("player").length >= 1, JSON.stringify(conflicts));
+
+      sql(`DELETE FROM schedule_items WHERE tournament_id = ${PLANNING}`);
+      sql(`DELETE FROM draws WHERE tournament_id = ${PLANNING}`);
+      sql(`DELETE FROM matches WHERE tournament_id = ${PLANNING}`);
+      sql(`DELETE FROM tournaments WHERE id = ${PLANNING}`);
+    });
+
     // ---------- staff security ----------
     const rateKey = (scope, identifier) => createHash("sha256").update(`${scope}|${identifier}`).digest("hex");
 

@@ -11,8 +11,25 @@ import { useSchedule } from "./Schedule.hooks";
 
 type LaneEntry = { kind: "match"; value: TournamentMatch } | { kind: "item"; value: ScheduleItem };
 
-function laneTime(entry: LaneEntry) {
+/** When an entry starts: a match's planned time or an item's start (same "Y-m-d H:i:s" format). */
+export function entryStart(entry: LaneEntry) {
   return (entry.kind === "match" ? entry.value.scheduled_at : entry.value.starts_at) ?? "";
+}
+
+const refOf = (entry: LaneEntry): ScheduleRef => ({ kind: entry.kind, id: entry.value.id });
+
+function MoveButtons({ earlier, later }: { earlier?: () => void; later?: () => void }) {
+  if (!earlier && !later) return null;
+  return (
+    <span className="planning-move" onClick={(event) => event.stopPropagation()}>
+      <button type="button" disabled={!earlier} onClick={earlier} aria-label="Eerder plannen">
+        ↑ Eerder
+      </button>
+      <button type="button" disabled={!later} onClick={later} aria-label="Later plannen">
+        ↓ Later
+      </button>
+    </span>
+  );
 }
 
 function time(value: string) {
@@ -27,6 +44,8 @@ function PlanningCard({
   drop,
   editMatch,
   editItem,
+  moveEarlier,
+  moveLater,
 }: {
   entry: LaneEntry;
   roundCount: number;
@@ -35,6 +54,8 @@ function PlanningCard({
   drop: (ref: ScheduleRef) => void;
   editMatch: (match: TournamentMatch) => void;
   editItem: (item: ScheduleItem) => void;
+  moveEarlier?: () => void;
+  moveLater?: () => void;
 }) {
   const ref: ScheduleRef = { kind: entry.kind, id: entry.value.id };
   if (entry.kind === "match") {
@@ -58,7 +79,12 @@ function PlanningCard({
         <b>{match.player_one_name ?? "Winnaar vorige wedstrijd"}</b>
         <i>tegen</i>
         <b>{match.player_two_name ?? "Winnaar vorige wedstrijd"}</b>
-        {editable && <footer>↕ Verslepen · Klik om te wijzigen</footer>}
+        {editable && (
+          <footer>
+            ↕ Verslepen · Klik om te wijzigen
+            <MoveButtons earlier={moveEarlier} later={moveLater} />
+          </footer>
+        )}
       </article>
     );
   }
@@ -81,7 +107,12 @@ function PlanningCard({
         {item.is_automatic ? " · AUTOMATISCH" : ""}
       </small>
       <b>{item.title}</b>
-      {editable && <footer>↕ Verslepen · Klik om te wijzigen</footer>}
+      {editable && (
+        <footer>
+          ↕ Verslepen · Klik om te wijzigen
+          <MoveButtons earlier={moveEarlier} later={moveLater} />
+        </footer>
+      )}
     </article>
   );
 }
@@ -174,7 +205,7 @@ export function Schedule({ tournamentId, user }: { tournamentId: number; user: S
               ...data.items
                 .filter((item) => !item.is_tournament_wide && item.court_id === court.id)
                 .map((value) => ({ kind: "item" as const, value })),
-            ].sort((a, b) => laneTime(a).localeCompare(laneTime(b)));
+            ].sort((a, b) => entryStart(a).localeCompare(entryStart(b)) || a.value.id - b.value.id);
             return (
               <section className="schedule-lane panel" key={court.id}>
                 <header>
@@ -191,7 +222,7 @@ export function Schedule({ tournamentId, user }: { tournamentId: number; user: S
                   {entries.length === 0 ? (
                     <div className="schedule-lane-empty">Nog niets gepland</div>
                   ) : (
-                    entries.map((entry) => (
+                    entries.map((entry, index) => (
                       <PlanningCard
                         key={`${entry.kind}-${entry.value.id}`}
                         entry={entry}
@@ -201,6 +232,15 @@ export function Schedule({ tournamentId, user }: { tournamentId: number; user: S
                         drop={controller.drop}
                         editMatch={controller.setMatch}
                         editItem={controller.setItem}
+                        // Touch-friendly alternative to drag and drop: swap with the neighbour.
+                        moveEarlier={
+                          index > 0 ? () => controller.swap(refOf(entry), refOf(entries[index - 1])) : undefined
+                        }
+                        moveLater={
+                          index < entries.length - 1
+                            ? () => controller.swap(refOf(entry), refOf(entries[index + 1]))
+                            : undefined
+                        }
                       />
                     ))
                   )}

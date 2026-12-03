@@ -3,9 +3,9 @@ import { API_URL } from "../shared/config";
 import type { ListedPlayer, Navigate, OverviewData, TournamentConfig } from "../shared/types";
 import { usePolledResource } from "../shared/usePolledResource";
 
-/** Stored times are UTC; show them in local time. */
+/** Planned match times are stored as the tournament's local clock time: show them as they are. */
 function localTime(value: string) {
-  return new Date(`${value.replace(" ", "T")}Z`).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+  return value.slice(11, 16);
 }
 
 function Stat({
