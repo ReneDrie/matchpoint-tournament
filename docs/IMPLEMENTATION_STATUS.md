@@ -6,7 +6,7 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Consistente regels in het CRM (OpenSpec-change `fix-crm-consistency`)
+**Laatste afgeronde feature:** Realistische planning (OpenSpec-change `improve-schedule-planning`)
 
 ## Statuslegenda
 
@@ -16,9 +16,9 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 ## Huidige volgende stap
 
-### `improve-schedule-planning` en `email-delivery-queue`, en staging op TransIP zodra de gegevens er zijn
+### `email-delivery-queue`, en staging op TransIP zodra de gegevens er zijn
 
-CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). `bin/maintenance.php` doet het achtergrondwerk via cron (`scheduled-maintenance`). Beheerpaden volgen nu dezelfde regels als de openbare inschrijving (`fix-crm-consistency`). De volgende changes in `docs/OPENSPEC_GAP_ANALYSIS.md` zijn `improve-schedule-planning` en `email-delivery-queue`. Zet `PRIVACY_URL` en `TERMS_URL` zodra de definitieve documenten er zijn. Stel op staging de cronjob in (`docs/DEPLOYMENT_TRANSIP.md`). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
+CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). `bin/maintenance.php` doet het achtergrondwerk via cron (`scheduled-maintenance`). Beheerpaden volgen nu dezelfde regels als de openbare inschrijving (`fix-crm-consistency`). “Plan nu” maakt nu een realistisch programma (`improve-schedule-planning`). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `email-delivery-queue`. Zet `PRIVACY_URL` en `TERMS_URL` zodra de definitieve documenten er zijn. Stel op staging de cronjob in (`docs/DEPLOYMENT_TRANSIP.md`). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
 
 ## 0. Technische basis en beheerinterface
 
@@ -130,12 +130,12 @@ Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired
 - ✅ Winnaarinvoer controleert de stand die de gebruiker zag: een verouderd scherm krijgt een melding in plaats van een stille correctie. Het wedstrijdoverzicht ververst elke 10 seconden.
 - ✅ Uitslag wissen en walkover vastleggen (ook zichtbaar op `/toernooi`); afmelden na publicatie markeert de eerstvolgende wedstrijd, afmelden in concept maakt de positie vrij.
 - ✅ Uitslagen alleen bij een gepubliceerde loting en een niet-afgerond toernooi; inschrijfdeadline kan niet na de start liggen.
-- 🟡 “Plan nu” verdeelt iedere ronde in twee helften over twee gekozen banen. Byes krijgen nog baantijd, iedere ronde begint op de starttijd van het toernooi en de pauzecadans begint per ronde opnieuw (`improve-schedule-planning`).
+- ✅ “Plan nu” verdeelt de nog te spelen wedstrijden van een ronde in twee helften over twee gekozen banen. Byes en afgeronde wedstrijden krijgen geen baantijd, een ronde begint standaard na de laatste wedstrijd van de vorige ronde, en de pauzecadans loopt door over de rondes heen (een rustpauze zonder wedstrijden telt als pauze).
 - ✅ Standaardduur per ronde wordt toegepast en is per wedstrijd aanpasbaar.
 - ✅ Automatische gezamenlijke pauze volgens de ingestelde 30/5-minutencadans.
 - ✅ Vrije onderdelen zoals prijsuitreiking en baanonderhoud toevoegen en wijzigen.
-- ✅ Wedstrijden en baangebonden onderdelen kunnen onderling worden versleept.
-- 🟡 Conflicten voor banen en bekende spelers worden direct zichtbaar gemaakt. Een wedstrijd tijdens een pauze of vóór het einde van de voorafgaande wedstrijd wordt nog niet gemeld, en slepen werkt slecht op tablets (`improve-schedule-planning`).
+- ✅ Wedstrijden en baangebonden onderdelen kunnen onderling worden versleept, of met “Eerder” en “Later” worden verplaatst (ook op een tablet). Iedere baan toont zijn onderdelen op tijdsvolgorde.
+- ✅ Conflicten worden allemaal gemeld, niet alleen tussen buren: overlap op een baan, een wedstrijd tijdens een gezamenlijke pauze of onderdeel, een bekende speler op twee plekken tegelijk, en een wedstrijd die begint voordat een wedstrijd waaruit een speler komt is afgelopen.
 
 Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `matches.result_type` toe.
 
@@ -238,7 +238,7 @@ Gearchiveerd op 30 november 2026, met hun eisen overgenomen in `openspec/specs/`
 
 In de aanbevolen volgorde (`docs/OPENSPEC_GAP_ANALYSIS.md`):
 
-1. `improve-schedule-planning`, `email-delivery-queue`
+1. `email-delivery-queue`
 2. `privacy-retention`, `mollie-refunds`, `tournament-editions` (wachten deels op de productiegegevens hierboven)
 
 Nog open in afgeronde changes: `transip-static-deployment` taak 4.3 (staging op TransIP) en in `production-operations` de proefronde, de stagingchecklist en de review van dit document.

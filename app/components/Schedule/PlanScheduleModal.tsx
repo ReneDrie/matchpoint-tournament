@@ -20,15 +20,36 @@ export function PlanScheduleModal({
   useModalDismiss(close);
   const activeCourts = data.courts.filter((court) => Boolean(court.is_active));
   const availableRounds = Array.from({ length: data.round_count }, (_, index) => index + 1);
+  // The first round that still has playable matches without a slot (byes never get one).
   const [round, setRound] = useState(
     availableRounds.find((value) =>
-      data.matches.some((match) => match.round_number === value && !match.scheduled_at),
+      data.matches.some(
+        (match) =>
+          match.round_number === value &&
+          !match.scheduled_at &&
+          match.status !== "complete" &&
+          !match.player_one_is_bye &&
+          !match.player_two_is_bye,
+      ),
     ) ?? 1,
   );
-  const [startsAt, setStartsAt] = useState(toInputDate(data.tournament.starts_at));
+  // A round continues where the previous one ends, until the Administrator picks a time.
+  const defaultStart = (value: number) =>
+    toInputDate(data.round_default_starts[String(value)] ?? data.tournament.starts_at);
+  const [startsAt, setStartsAt] = useState(defaultStart(round));
+  const [startEdited, setStartEdited] = useState(false);
   const [firstCourt, setFirstCourt] = useState(String(activeCourts[0]?.id ?? ""));
   const [secondCourt, setSecondCourt] = useState(String(activeCourts[1]?.id ?? ""));
-  const matchCount = data.matches.filter((match) => match.round_number === round).length;
+  // Byes and finished matches are not planned.
+  const playable = (value: number) =>
+    data.matches.filter(
+      (match) =>
+        match.round_number === value &&
+        match.status !== "complete" &&
+        !match.player_one_is_bye &&
+        !match.player_two_is_bye,
+    ).length;
+  const matchCount = playable(round);
   const hasSecondHalf = matchCount > 1;
   return (
     <div
@@ -65,11 +86,17 @@ export function PlanScheduleModal({
         <div className="modal-grid">
           <label>
             Ronde
-            <select value={round} onChange={(event) => setRound(Number(event.target.value))}>
+            <select
+              value={round}
+              onChange={(event) => {
+                const next = Number(event.target.value);
+                setRound(next);
+                if (!startEdited) setStartsAt(defaultStart(next));
+              }}
+            >
               {availableRounds.map((value) => (
                 <option key={value} value={value}>
-                  {roundLabel(value, data.round_count)} ·{" "}
-                  {data.matches.filter((match) => match.round_number === value).length} wedstrijden
+                  {roundLabel(value, data.round_count)} · {playable(value)} te spelen
                 </option>
               ))}
             </select>
@@ -80,7 +107,10 @@ export function PlanScheduleModal({
               type="datetime-local"
               required
               value={startsAt}
-              onChange={(event) => setStartsAt(event.target.value)}
+              onChange={(event) => {
+                setStartsAt(event.target.value);
+                setStartEdited(true);
+              }}
             />
           </label>
           <label>

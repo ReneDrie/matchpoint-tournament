@@ -434,6 +434,34 @@ function withdrawFromDraw(PDO $db, int $playerId, int $tournamentId, int $userId
     return ['freed_draw_position' => $position];
 }
 
+/**
+ * Minutes of play since the last rest when a round is planned to start at $startsAt, so the
+ * break cadence runs on across rounds. A rest is the end of a tournament-wide item (such as a
+ * break) or the start of the day; a gap without any planned match of at least one break length
+ * counts as a rest too.
+ */
+function minutesSinceLastRest(PDO $db, int $tournamentId, int $round, string $startsAt, string $dayStart, int $breakDuration): int
+{
+    $start = strtotime($startsAt);
+    $rest = strtotime($dayStart);
+    $items = $db->prepare(
+        'SELECT MAX(DATE_ADD(starts_at, INTERVAL duration_minutes MINUTE)) FROM schedule_items
+         WHERE tournament_id = ? AND is_tournament_wide = 1 AND DATE_ADD(starts_at, INTERVAL duration_minutes MINUTE) <= ?'
+    );
+    $items->execute([$tournamentId, $startsAt]);
+    $lastBreakEnd = $items->fetchColumn();
+    if ($lastBreakEnd) $rest = max($rest, strtotime((string)$lastBreakEnd));
+    $played = $db->prepare(
+        'SELECT MAX(DATE_ADD(scheduled_at, INTERVAL duration_minutes MINUTE)) FROM matches
+         WHERE tournament_id = ? AND round_number <> ? AND scheduled_at IS NOT NULL AND DATE_ADD(scheduled_at, INTERVAL duration_minutes MINUTE) <= ?'
+    );
+    $played->execute([$tournamentId, $round, $startsAt]);
+    $lastPlayEnd = $played->fetchColumn();
+    // Nothing played before this round, or a pause at least as long as a break: start fresh.
+    if (!$lastPlayEnd || $start - strtotime((string)$lastPlayEnd) >= $breakDuration * 60) return 0;
+    return max(0, intdiv($start - $rest, 60));
+}
+
 function schedulePayload(PDO $db, int $tournamentId): array
 {
     $tournament = $db->prepare('SELECT starts_at, break_every_minutes, break_duration_minutes FROM tournaments WHERE id = ? LIMIT 1');
@@ -470,38 +498,107 @@ function schedulePayload(PDO $db, int $tournamentId): array
         'break_every_minutes' => (int)$settings['break_every_minutes'],
         'break_duration_minutes' => (int)$settings['break_duration_minutes'],
     ];
-    $conflicts = [];
-    $courtEntries = [];
-    foreach ($payload['matches'] as $match) {
-        if ($match['court_id'] === null || $match['scheduled_at'] === null) continue;
-        $courtEntries[$match['court_id']][] = ['start' => strtotime($match['scheduled_at']), 'end' => strtotime($match['scheduled_at']) + $match['duration_minutes'] * 60, 'label' => "Ronde {$match['round_number']} · W{$match['bracket_position']}"];
-    }
-    foreach ($scheduleItems as $item) {
-        if ($item['court_id'] === null || $item['is_tournament_wide']) continue;
-        $courtEntries[$item['court_id']][] = ['start' => strtotime($item['starts_at']), 'end' => strtotime($item['starts_at']) + $item['duration_minutes'] * 60, 'label' => $item['title']];
-    }
-    foreach ($courtEntries as $courtId => $entries) {
-        usort($entries, static fn(array $a, array $b): int => $a['start'] <=> $b['start']);
-        for ($index = 1; $index < count($entries); $index++) if ($entries[$index]['start'] < $entries[$index - 1]['end']) {
-            $conflicts[] = ['type' => 'court', 'court_id' => $courtId, 'message' => "{$entries[$index - 1]['label']} overlapt met {$entries[$index]['label']}."];
-        }
-    }
-    $playerEntries = [];
-    foreach ($payload['matches'] as $match) {
-        if ($match['scheduled_at'] === null) continue;
-        foreach ([$match['player_one_id'], $match['player_two_id']] as $playerId) if ($playerId !== null) {
-            $playerEntries[$playerId][] = ['start' => strtotime($match['scheduled_at']), 'end' => strtotime($match['scheduled_at']) + $match['duration_minutes'] * 60, 'label' => "R{$match['round_number']} · W{$match['bracket_position']}"];
-        }
-    }
-    foreach ($playerEntries as $playerId => $entries) {
-        usort($entries, static fn(array $a, array $b): int => $a['start'] <=> $b['start']);
-        for ($index = 1; $index < count($entries); $index++) if ($entries[$index]['start'] < $entries[$index - 1]['end']) {
-            $conflicts[] = ['type' => 'player', 'player_id' => $playerId, 'message' => "Een speler staat tegelijk gepland voor {$entries[$index - 1]['label']} en {$entries[$index]['label']}."];
-        }
-    }
-    $payload['conflicts'] = $conflicts;
+    $payload['round_default_starts'] = roundDefaultStarts($payload['matches'], (string)$settings['starts_at'], (int)$payload['round_count']);
+    $payload['conflicts'] = scheduleConflicts($payload['matches'], $scheduleItems);
     return $payload;
 }
+
+/**
+ * Proposed start per round for "Plan nu": the end of the last planned match of the previous
+ * round, or the tournament start when that round has nothing planned (round 1 always).
+ *
+ * @return array<int, string> round number => 'Y-m-d H:i:s'
+ */
+function roundDefaultStarts(array $matches, string $tournamentStart, int $roundCount): array
+{
+    $ends = [];
+    foreach ($matches as $match) {
+        if ($match['scheduled_at'] === null) continue;
+        $end = strtotime((string)$match['scheduled_at']) + (int)$match['duration_minutes'] * 60;
+        $ends[(int)$match['round_number']] = max($ends[(int)$match['round_number']] ?? 0, $end);
+    }
+    $defaults = [];
+    for ($round = 1; $round <= max(1, $roundCount); $round++) {
+        $defaults[$round] = isset($ends[$round - 1]) ? date('Y-m-d H:i:s', $ends[$round - 1]) : $tournamentStart;
+    }
+    return $defaults;
+}
+
+/**
+ * Every scheduling conflict, not only neighbours: overlapping entries on a court, matches during a
+ * tournament-wide item (such as a break), overlapping matches of one known player, and matches
+ * that start before a feeder match (the match whose winner plays in it) has ended. Conflicts are
+ * warnings; nothing is blocked.
+ *
+ * @return list<array{type: string, message: string}>
+ */
+function scheduleConflicts(array $matches, array $items): array
+{
+    $interval = static fn(string $start, int $minutes, string $label): array => [
+        'start' => strtotime($start), 'end' => strtotime($start) + $minutes * 60, 'label' => $label,
+    ];
+    $matchLabel = static fn(array $match): string => "Ronde {$match['round_number']} · W{$match['bracket_position']}";
+    // Interval sweep: sort by start and keep the entries that are still running.
+    $overlaps = static function (array $entries): array {
+        usort($entries, static fn(array $a, array $b): int => [$a['start'], $a['end']] <=> [$b['start'], $b['end']]);
+        $pairs = [];
+        $running = [];
+        foreach ($entries as $entry) {
+            $running = array_values(array_filter($running, static fn(array $other): bool => $other['end'] > $entry['start']));
+            foreach ($running as $other) $pairs[] = [$other, $entry];
+            $running[] = $entry;
+        }
+        return $pairs;
+    };
+
+    $conflicts = [];
+    $byCourt = [];
+    $byPlayer = [];
+    $scheduled = [];
+    foreach ($matches as $match) {
+        if ($match['scheduled_at'] === null) continue;
+        $entry = $interval((string)$match['scheduled_at'], (int)$match['duration_minutes'], $matchLabel($match));
+        $scheduled[(int)$match['id']] = $entry + ['match' => $match];
+        if ($match['court_id'] !== null) $byCourt[(int)$match['court_id']][] = $entry;
+        foreach ([$match['player_one_id'], $match['player_two_id']] as $playerId) {
+            if ($playerId !== null) $byPlayer[(int)$playerId][] = $entry;
+        }
+    }
+    $wide = [];
+    foreach ($items as $item) {
+        $entry = $interval((string)$item['starts_at'], (int)$item['duration_minutes'], (string)$item['title']);
+        if ($item['is_tournament_wide']) $wide[] = $entry;
+        elseif ($item['court_id'] !== null) $byCourt[(int)$item['court_id']][] = $entry;
+    }
+
+    foreach ($byCourt as $courtId => $entries) {
+        foreach ($overlaps($entries) as [$first, $second]) {
+            $conflicts[] = ['type' => 'court', 'court_id' => $courtId, 'message' => "{$first['label']} overlapt met {$second['label']} op dezelfde baan."];
+        }
+    }
+    foreach ($scheduled as $entry) {
+        foreach ($wide as $block) {
+            if ($entry['start'] < $block['end'] && $block['start'] < $entry['end']) {
+                $conflicts[] = ['type' => 'break', 'match_id' => (int)$entry['match']['id'], 'message' => "{$entry['label']} valt tijdens {$block['label']}."];
+            }
+        }
+    }
+    foreach ($byPlayer as $playerId => $entries) {
+        foreach ($overlaps($entries) as [$first, $second]) {
+            $conflicts[] = ['type' => 'player', 'player_id' => $playerId, 'message' => "Een speler staat tegelijk gepland voor {$first['label']} en {$second['label']}."];
+        }
+    }
+    foreach ($scheduled as $feeder) {
+        $nextId = $feeder['match']['next_match_id'];
+        if ($nextId === null || !isset($scheduled[(int)$nextId])) continue;
+        $next = $scheduled[(int)$nextId];
+        if ($next['start'] < $feeder['end']) {
+            $conflicts[] = ['type' => 'feeder', 'match_id' => (int)$nextId, 'message' => "{$next['label']} begint voordat {$feeder['label']} is afgelopen."];
+        }
+    }
+    return $conflicts;
+}
+
 
 function scheduleDateTime(mixed $value): string
 {
@@ -1664,11 +1761,20 @@ try {
         $courtStatement = $db->prepare("SELECT id FROM courts WHERE tournament_id = ? AND is_active = 1 AND id IN ({$placeholders})");
         $courtStatement->execute(array_merge([$tournamentId], $courtIds));
         if (count($courtStatement->fetchAll()) !== count($courtIds)) Http::json(['error' => 'Een geselecteerde baan bestaat niet of is inactief.'], 422);
-        $matchStatement = $db->prepare('SELECT id, duration_minutes FROM matches WHERE tournament_id = ? AND round_number = ? ORDER BY bracket_position');
+        $exists = $db->prepare('SELECT COUNT(*) FROM matches WHERE tournament_id = ? AND round_number = ?');
+        $exists->execute([$tournamentId, $round]);
+        if ((int)$exists->fetchColumn() === 0) Http::json(['error' => 'Deze ronde bevat nog geen wedstrijden.'], 409);
+        // Only matches that still have to be played get a court and time: no byes, nothing finished.
+        $matchStatement = $db->prepare(
+            "SELECT id, duration_minutes FROM matches
+             WHERE tournament_id = ? AND round_number = ? AND status <> 'complete'
+               AND player_one_is_bye = 0 AND player_two_is_bye = 0
+             ORDER BY bracket_position"
+        );
         $matchStatement->execute([$tournamentId, $round]);
         $roundMatches = $matchStatement->fetchAll();
-        if (!$roundMatches) Http::json(['error' => 'Deze ronde bevat nog geen wedstrijden.'], 409);
-        $settingsStatement = $db->prepare('SELECT break_every_minutes, break_duration_minutes FROM tournaments WHERE id = ? LIMIT 1');
+        if (!$roundMatches) Http::json(['error' => 'Deze ronde heeft geen wedstrijden meer die gespeeld moeten worden.'], 409);
+        $settingsStatement = $db->prepare('SELECT starts_at, break_every_minutes, break_duration_minutes FROM tournaments WHERE id = ? LIMIT 1');
         $settingsStatement->execute([$tournamentId]);
         $settings = $settingsStatement->fetch();
         if (!$settings) Http::json(['error' => 'Toernooi niet gevonden.'], 404);
@@ -1676,13 +1782,18 @@ try {
         $lanes = [array_slice($roundMatches, 0, $firstCount), array_slice($roundMatches, $firstCount)];
         if ($lanes[1] && count($courtIds) < 2) Http::json(['error' => 'Kies voor beide helften een verschillende baan.'], 422);
         $cursor = new DateTimeImmutable($startsAt);
-        $elapsed = 0;
         $breakEvery = (int)$settings['break_every_minutes'];
         $breakDuration = (int)$settings['break_duration_minutes'];
         $waves = max(count($lanes[0]), count($lanes[1]));
         $db->beginTransaction();
         $db->prepare("DELETE FROM schedule_items WHERE tournament_id = ? AND is_automatic = 1 AND title = ?")
             ->execute([$tournamentId, "Pauze · Ronde {$round}"]);
+        // Byes and finished matches keep no planned slot in this round.
+        $db->prepare(
+            "UPDATE matches SET court_id = NULL, scheduled_at = NULL
+             WHERE tournament_id = ? AND round_number = ? AND status = 'complete' AND (player_one_is_bye = 1 OR player_two_is_bye = 1)"
+        )->execute([$tournamentId, $round]);
+        $elapsed = minutesSinceLastRest($db, $tournamentId, $round, $startsAt, (string)$settings['starts_at'], $breakDuration);
         $scheduleMatch = $db->prepare("UPDATE matches SET court_id = ?, scheduled_at = ?, status = IF(status = 'complete', 'complete', 'scheduled'), updated_by = ? WHERE id = ?");
         $addBreak = $db->prepare("INSERT INTO schedule_items (tournament_id, item_type, title, starts_at, duration_minutes, is_tournament_wide, is_automatic) VALUES (?, 'break', ?, ?, ?, 1, 1)");
         for ($wave = 0; $wave < $waves; $wave++) {

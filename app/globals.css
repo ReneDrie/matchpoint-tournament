@@ -5602,3 +5602,22 @@ td {
   padding: 8px 0;
   border-bottom: 1px solid var(--line);
 }
+
+/* improve-schedule-planning: touch-friendly reordering */
+.planning-move {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: 8px;
+}
+.planning-move button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: white;
+  font-size: 11px;
+  font-weight: 700;
+}
+.planning-move button:disabled {
+  opacity: 0.35;
+}
