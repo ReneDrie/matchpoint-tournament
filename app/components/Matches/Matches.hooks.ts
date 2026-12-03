@@ -3,7 +3,24 @@
 import { useEffect, useMemo, useState } from "react";
 import { API_URL } from "../shared/config";
 import type { CorrectionImpact, MatchesData, StaffUser, TournamentMatch } from "../shared/types";
+import { sessionConfirmed, staffFeedKey } from "../shared/staffCache";
+import { useDisplayServiceWorker } from "../shared/useDisplayServiceWorker";
 import { usePolledResource } from "../shared/usePolledResource";
+
+/** A save without an answer within this time counts as not confirmed. */
+const SAVE_TIMEOUT_MS = 15_000;
+
+export const OFFLINE_MESSAGE = "Je bent offline. Uitslagen kun je invoeren zodra de verbinding terug is.";
+export const UNCONFIRMED_MESSAGE =
+  "De uitslag is niet bevestigd: de verbinding viel weg. Zodra er weer verbinding is, wordt deze wedstrijd opnieuw gecontroleerd.";
+
+/** A save that got no answer: a network error or a timeout, not a refusal by the server. */
+function isConnectionFailure(cause: unknown) {
+  return (
+    cause instanceof TypeError ||
+    (cause instanceof DOMException && (cause.name === "TimeoutError" || cause.name === "AbortError"))
+  );
+}
 
 export function roundLabel(round: number, roundCount: number) {
   if (round === roundCount) return "Finale";
@@ -23,10 +40,14 @@ export type PendingResult = { match: TournamentMatch; action: MatchAction; winne
 const EMPTY: MatchesData = { matches: [], round_count: 0, results_open: true };
 
 export function useMatches(tournamentId: number, user: StaffUser) {
+  // Keeps this page loadable without network (public/display-sw.js).
+  useDisplayServiceWorker();
   // Results entered on another device appear within 10 seconds (shared poller: sequential,
   // slower while hidden, backoff after errors). A failed refresh keeps the last known state.
+  // The last state is kept on this device (per user and edition) and shown read-only offline.
   const feed = usePolledResource<MatchesData>(`${API_URL}/api/admin/matches?tournament_id=${tournamentId}`, {
     credentials: "include",
+    cacheKey: staffFeedKey(user.id, tournamentId, "matches"),
     errorMessage: "Wedstrijden konden niet worden geladen.",
   });
   const data = feed.data ?? EMPTY;
@@ -36,8 +57,25 @@ export function useMatches(tournamentId: number, user: StaffUser) {
   const [impact, setImpact] = useState<CorrectionImpact[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [notice, setNotice] = useState("");
+  // Matches whose save got no answer, with the time it failed. A match stays locked until a
+  // refresh that was sent after that moment shows the server's actual state.
+  const [failedSaves, setFailedSaves] = useState<Record<number, number>>({});
+  const online = feed.status === "live" && !feed.fromCache;
+  const writable = online && sessionConfirmed(user);
+  const isUnconfirmed = (matchId: number) => {
+    const failedAt = failedSaves[matchId];
+    return failedAt !== undefined && !(online && feed.requestedAt !== null && feed.requestedAt > failedAt);
+  };
   // Background refresh errors are only shown while nothing has loaded yet.
-  const error = submitError || (feed.data === null ? feed.error : "");
+  const loadError = feed.data === null ? feed.error : "";
+  const unconfirmedIds = Object.keys(failedSaves).map(Number).filter(isUnconfirmed);
+  // Messages disappear once they are no longer true.
+  const error = (submitError === UNCONFIRMED_MESSAGE && unconfirmedIds.length === 0 ? "" : submitError) || loadError;
+  const visibleNotice =
+    (notice === OFFLINE_MESSAGE && writable) || (notice === UNCONFIRMED_MESSAGE && unconfirmedIds.length === 0)
+      ? ""
+      : notice;
   const loading = feed.status === "loading" && feed.data === null;
 
   // Show which later results a correction or clear removes, before the user confirms.
@@ -69,6 +107,16 @@ export function useMatches(tournamentId: number, user: StaffUser) {
   function open(match: TournamentMatch, action: MatchAction, winnerId: number | null = null) {
     if (!data.results_open || !match.player_one_id || !match.player_two_id) return;
     if (match.player_one_is_bye || match.player_two_is_bye) return;
+    // Nothing is queued offline: a tap only explains why it does nothing.
+    if (!writable) {
+      setNotice(OFFLINE_MESSAGE);
+      return;
+    }
+    if (isUnconfirmed(match.id)) {
+      setNotice(UNCONFIRMED_MESSAGE);
+      return;
+    }
+    setNotice("");
     setSubmitError("");
     setSelected({ match: { ...match }, action, winnerId });
   }
@@ -91,6 +139,7 @@ export function useMatches(tournamentId: number, user: StaffUser) {
       const response = await fetch(`${API_URL}/api/admin/matches/${selected.match.id}/${path}`, {
         method: "POST",
         credentials: "include",
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
         headers: { "Content-Type": "application/json", "X-CSRF-Token": user.csrf_token },
         body: JSON.stringify(body),
       });
@@ -103,6 +152,15 @@ export function useMatches(tournamentId: number, user: StaffUser) {
       }
       setSelected(null);
     } catch (cause) {
+      if (isConnectionFailure(cause)) {
+        // Saved or not is unknown: lock the match and check it again with the next refresh.
+        const matchId = selected.match.id;
+        setFailedSaves((current) => ({ ...current, [matchId]: Date.now() }));
+        setSelected(null);
+        setSubmitError(UNCONFIRMED_MESSAGE);
+        feed.refresh();
+        return;
+      }
       setSubmitError(cause instanceof Error ? cause.message : "De uitslag kon niet worden opgeslagen.");
     } finally {
       setBusy(false);
@@ -128,5 +186,11 @@ export function useMatches(tournamentId: number, user: StaffUser) {
     submit,
     closeConfirm: () => setSelected(null),
     reload: feed.refresh,
+    status: feed.status,
+    fromCache: feed.fromCache,
+    receivedAt: feed.receivedAt,
+    writable,
+    notice: visibleNotice,
+    isUnconfirmed,
   };
 }

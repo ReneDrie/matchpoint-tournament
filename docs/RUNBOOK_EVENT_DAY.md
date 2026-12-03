@@ -27,7 +27,8 @@ Vul de contactgegevens in voordat je het uitprint.
 - [ ] Een verse backup is gemaakt en staat ook buiten de server (zie "Backups" hieronder).
 - [ ] **Papieren terugval** geprint: het knock-outschema (pagina `/toernooi`, tab Toernooischema, afdrukken als PDF), het programma (tab Programma) en de deelnemerslijst met spelersnummers en telefoonnummers (Deelnemers → Exporteer Excel). Bewaar de deelnemerslijst als persoonsgegevens: na afloop vernietigen.
 - [ ] Presentatiescherm: open `/tournament/presentatie/` één keer met netwerk op het apparaat dat het scherm aanstuurt, zodat de pagina offline kan herladen. Zet slaapstand en automatische updates uit.
-- [ ] Host-telefoons: `/tournament/beheer/` als bladwijzer of op het beginscherm, ingelogd, opladers aanwezig.
+- [ ] Host-telefoons: `/tournament/beheer/wedstrijden/` als bladwijzer of op het beginscherm, ingelogd, en één keer geopend met netwerk (ook **Planning**), zodat de stand offline te bekijken is. Opladers aanwezig.
+- [ ] Papieren uitslagenbriefjes en pennen bij iedere baan (wedstrijdnummer, ronde, winnaar, tijd).
 - [ ] Wifi op de locatie getest vanaf de plek van het presentatiescherm en de banen. Houd een mobiele hotspot achter de hand.
 
 ## Tijdens het toernooi
@@ -42,6 +43,8 @@ Hosts checken spelers in via **Deelnemers → Inchecken**. Zie je een speler nie
 2. Krijg je de melding dat de stand intussen is gewijzigd, dan heeft iemand anders al een uitslag ingevoerd. Bekijk de actuele stand en beslis opnieuw.
 3. **Verkeerde winnaar?** Tik op de andere speler: het scherm toont welke latere uitslagen daardoor vervallen. Bevestig alleen als dat klopt.
 4. **Speler komt niet opdagen of geeft op:** kies _Walkover_ en de speler die doorgaat.
+5. **Let op de statusregel** boven de wedstrijden: "Live · bijgewerkt …" betekent dat je de actuele stand ziet. Bij "Geen verbinding" of "Opgeslagen gegevens van …" staat er "Alleen-lezen": je ziet de laatst bekende stand en kunt geen uitslagen invoeren. Tik op **Opnieuw synchroniseren** zodra de verbinding terug lijkt.
+6. **"Onbevestigd" bij een wedstrijd:** de verbinding viel weg tijdens het opslaan, dus het is onbekend of de uitslag is aangekomen. Noteer de uitslag op papier. Zodra er weer verbinding is, toont het scherm wat de server heeft; staat de winnaar er niet, voer hem dan opnieuw in.
 
 ### Presentatiescherm
 
@@ -57,7 +60,14 @@ Hosts checken spelers in via **Deelnemers → Inchecken**. Zie je een speler nie
 | Langer                          | Hosts gaan over op mobiele data of de hotspot. Het presentatiescherm via de hotspot verbinden.                           |
 | Site of API onbereikbaar via 4G | Werk volledig op het papieren schema. Bel het technische contact. Voer uitslagen achteraf in, in volgorde van de rondes. |
 
-Uitslagen worden offline **niet** in een wachtrij gezet: een tik zonder verbinding geeft een foutmelding. Noteer de uitslag en voer hem later in.
+Uitslagen worden offline **niet** in een wachtrij gezet: een tik zonder verbinding legt niets vast en toont "Je bent offline". Noteer de uitslag op een papieren briefje en voer hem in zodra de statusregel weer "Live" toont.
+
+**Papieren terugval, stap voor stap:**
+
+1. De Host noteert per wedstrijd: wedstrijdnummer (W…), ronde, winnaar en tijd.
+2. De volgende ronde wordt afgelezen van het geprinte schema; de Host roept spelers op met de telefoonnummers op de geprinte deelnemerslijst.
+3. Na herstel voert één persoon alle briefjes in, ronde voor ronde en in volgorde van wedstrijdnummer, en controleert daarna `/toernooi`.
+4. Verschilt een ingevoerde uitslag van een briefje, corrigeer hem dan met **Uitslag corrigeren**; het scherm toont welke latere uitslagen daardoor vervallen.
 
 ### Een Host-telefoon is kwijt of gestolen
 

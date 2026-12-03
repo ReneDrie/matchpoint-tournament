@@ -5498,3 +5498,39 @@ td {
   color: white;
   font-size: clamp(12px, 1.1vw, 20px);
 }
+
+/* Connection state and read-only mode on the staff event-day views (host-view-resilience). */
+.staff-feed-bar {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.staff-feed-bar > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.staff-feed-bar button {
+  padding: 7px 12px;
+  font-size: 12px;
+}
+.staff-read-only {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fff5dc;
+  color: #8b5d00;
+  font-size: 12px;
+}
+.match-score-grid.read-only .match-score-card {
+  opacity: 0.85;
+}
+.match-flag.unconfirmed {
+  background: #fde2e1;
+  color: #a12a22;
+}
+.match-score-card.unconfirmed {
+  outline: 2px solid #e5807a;
+}

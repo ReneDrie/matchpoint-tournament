@@ -78,3 +78,34 @@ describe("usePolledResource", () => {
     unmount();
   });
 });
+
+describe("usePolledResource timeouts", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("counts a request that never answers as offline after 15 seconds", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ value: 1 }), { status: 200 }))
+      .mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result, unmount } = renderHook(() => usePolledResource<{ value: number }>("/feed"));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(result.current.status).toBe("live");
+    await act(() => vi.advanceTimersByTimeAsync(10_000 + 14_999));
+    expect(result.current.status).toBe("live");
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(result.current).toMatchObject({ status: "offline", data: { value: 1 } });
+    unmount();
+  });
+});

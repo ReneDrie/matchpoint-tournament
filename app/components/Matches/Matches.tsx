@@ -1,6 +1,7 @@
 "use client";
 
 import type { StaffUser, TournamentMatch } from "../shared/types";
+import { StaffFeedBar } from "../shared/StaffFeedBar";
 import { MatchWinnerModal } from "./MatchWinnerModal";
 import { roundLabel, useMatches } from "./Matches.hooks";
 
@@ -99,6 +100,15 @@ export function Matches({ tournamentId, user }: { tournamentId: number; user: St
             <span>wedstrijden afgerond</span>
           </div>
         </section>
+        <StaffFeedBar
+          status={controller.status}
+          fromCache={controller.fromCache}
+          receivedAt={controller.receivedAt}
+          writable={controller.writable}
+          readOnlyText="Alleen-lezen: dit is de laatst bekende stand, mogelijk verouderd. Uitslagen invoeren kan weer zodra de verbinding terug is."
+          resync={controller.reload}
+        />
+        {controller.notice && <p className="inline-error">{controller.notice}</p>}
         {controller.error && <p className="inline-error">{controller.error}</p>}
         {!controller.data.results_open && (
           <p className="results-closed">
@@ -124,14 +134,15 @@ export function Matches({ tournamentId, user }: { tournamentId: number; user: St
             );
           })}
         </nav>
-        <section className="match-score-grid">
+        <section className={`match-score-grid ${controller.writable ? "" : "read-only"}`}>
           {controller.visible.map((match) => {
             const open = controller.data.results_open;
             const decidedByBye = match.result_type === "bye" || match.player_one_is_bye || match.player_two_is_bye;
             const bothKnown = Boolean(match.player_one_id && match.player_two_id);
+            const unconfirmed = controller.isUnconfirmed(match.id);
             return (
               <article
-                className={`panel match-score-card ${match.status === "complete" ? "complete" : ""} ${match.needs_walkover ? "needs-walkover" : ""}`}
+                className={`panel match-score-card ${match.status === "complete" ? "complete" : ""} ${match.needs_walkover ? "needs-walkover" : ""} ${unconfirmed ? "unconfirmed" : ""}`}
                 key={match.id}
               >
                 <header>
@@ -139,6 +150,7 @@ export function Matches({ tournamentId, user }: { tournamentId: number; user: St
                     <b>W{match.bracket_position}</b>
                     <span>{roundLabel(match.round_number, controller.data.round_count)}</span>
                     {match.needs_walkover && <span className="match-flag">Walkover nodig</span>}
+                    {unconfirmed && <span className="match-flag unconfirmed">Onbevestigd</span>}
                   </div>
                   <small>
                     {match.court_name ?? "Nog niet gepland"} · {match.duration_minutes} min

@@ -6,7 +6,7 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 **Laatst bijgewerkt:** 30 november 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Beheer en bewaking voor productie (OpenSpec-change `production-operations`)
+**Laatste afgeronde feature:** Hostweergave bestand tegen wegvallende wifi (OpenSpec-change `host-view-resilience`)
 
 ## Statuslegenda
 
@@ -16,9 +16,9 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 ## Huidige volgende stap
 
-### `host-view-resilience` en `scheduled-maintenance`, en staging op TransIP zodra de gegevens er zijn
+### `scheduled-maintenance`, en staging op TransIP zodra de gegevens er zijn
 
-CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De volgende changes in `docs/OPENSPEC_GAP_ANALYSIS.md` zijn `host-view-resilience` en `scheduled-maintenance`. Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
+CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `scheduled-maintenance`. Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
 
 ## 0. Technische basis en beheerinterface
 
@@ -135,7 +135,9 @@ Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired
 
 Relevante migratie: `012_bracket_protection.sql` voegt `draws.version` en `matches.result_type` toe.
 
-- ⬜ Verbindingsindicator en alleen-lezen offline stand voor de hostweergave (`host-view-resilience`).
+- ✅ Wedstrijden en Planning tonen een verbindingsstatus, “laatst bijgewerkt” en “Opnieuw synchroniseren”. Zonder verbinding (ook na herladen) staat de laatst bekende stand alleen-lezen op het apparaat; winnaars invoeren en de planning wijzigen kan dan niet, en er wordt niets in een wachtrij gezet.
+- ✅ Een uitslag waarvan het opslaan geen antwoord kreeg (wegvallende verbinding, 15 seconden) is “Onbevestigd” en blijft vergrendeld tot een verversing de werkelijke stand van de server toont.
+- ✅ Op het apparaat staan alleen namen, spelersnummers, banen en tijden, plus wie er is ingelogd (geen e-mailadres of beveiligingstoken). Alles wordt gewist bij uitloggen, een verlopen sessie of een andere gebruiker.
 
 ## 4. Presentatiemodus
 
@@ -232,7 +234,7 @@ Gearchiveerd op 30 november 2026, met hun eisen overgenomen in `openspec/specs/`
 
 In de aanbevolen volgorde (`docs/OPENSPEC_GAP_ANALYSIS.md`):
 
-1. `host-view-resilience` en `scheduled-maintenance`
+1. `scheduled-maintenance`
 2. `fix-crm-consistency`, `improve-schedule-planning`, `email-delivery-queue`
 3. `privacy-retention`, `mollie-refunds`, `tournament-editions` (wachten deels op de productiegegevens hierboven)
 

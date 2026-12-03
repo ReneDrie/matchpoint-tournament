@@ -4,7 +4,8 @@ import { useEffect } from "react";
 import { routeHref } from "./routing";
 
 /**
- * Registers the service worker that keeps /presentatie and /toernooi loadable without network
+ * Registers the service worker that keeps the event-day pages (/presentatie, /toernooi,
+ * /beheer/wedstrijden and /beheer/planning) loadable without network
  * (public/display-sw.js). Only in production builds: in development it would cache dev chunks.
  */
 export function useDisplayServiceWorker() {

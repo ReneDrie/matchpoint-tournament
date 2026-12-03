@@ -1,14 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { API_URL } from "../shared/config";
 import { routeHref, viewFromPath, viewRoutes } from "../shared/routing";
+import {
+  cachedStaffUser,
+  clearStaffCache,
+  offlineStaffUser,
+  rememberStaffUser,
+  sessionConfirmed,
+} from "../shared/staffCache";
+import { REQUEST_TIMEOUT_MS } from "../shared/usePolledResource";
 import type { ListedPlayer, Navigate, Sponsor, SponsorTier, StaffUser, TournamentConfig, View } from "../shared/types";
 
 export function useTournamentApp(initialView: View) {
   const [view, setView] = useState<View>(initialView);
   const [tournament, setTournament] = useState<TournamentConfig | null>(null);
-  const [user, setUser] = useState<StaffUser | null>(null);
+  const [user, setUserState] = useState<StaffUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [playerRows, setPlayerRows] = useState<ListedPlayer[]>([]);
   const [sponsors, setSponsors] = useState<Sponsor[]>([]);
@@ -69,18 +77,62 @@ export function useTournamentApp(initialView: View) {
     await Promise.all([loadPlayers(), loadSponsors()]);
   }
 
+  const setUser = useCallback((next: StaffUser | null) => {
+    if (next && sessionConfirmed(next)) rememberStaffUser(next);
+    setUserState(next);
+  }, []);
+
+  /**
+   * Asks the server who is logged in. Without a connection the user remembered on this device
+   * is restored read-only (no security token), so the event-day screens can show their cached
+   * data; an answer from the server always wins, and a rejected session clears the device.
+   */
+  const checkSession = useCallback(async () => {
+    try {
+      // A swallowed request must not keep the app on its loading screen: give up and go offline.
+      const response = await fetch(`${API_URL}/api/auth/me`, {
+        credentials: "include",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (response.ok) {
+        setUser((await response.json()).user);
+        return;
+      }
+      if (response.status === 401 || response.status === 403) {
+        clearStaffCache();
+        setUserState(null);
+        return;
+      }
+      throw new Error(`HTTP ${response.status}`);
+    } catch {
+      const cached = cachedStaffUser();
+      setUserState((current) => current ?? (cached ? offlineStaffUser(cached) : null));
+    }
+  }, [setUser]);
+
   useEffect(() => {
     fetch(`${API_URL}/api/public/tournament`)
       .then(async (response) => {
         if (response.ok) setTournament((await response.json()).tournament);
       })
       .catch(() => undefined);
-    fetch(`${API_URL}/api/auth/me`, { credentials: "include" })
-      .then(async (response) => {
-        if (response.ok) setUser((await response.json()).user);
-      })
+    void Promise.resolve()
+      .then(checkSession)
       .finally(() => setAuthLoading(false));
-  }, []);
+  }, [checkSession]);
+
+  // A user restored offline is confirmed with the server as soon as the connection is back.
+  const offlineSession = user !== null && !sessionConfirmed(user);
+  useEffect(() => {
+    if (!offlineSession) return;
+    const retry = () => void checkSession();
+    window.addEventListener("online", retry);
+    const timer = window.setInterval(retry, 15_000);
+    return () => {
+      window.removeEventListener("online", retry);
+      window.clearInterval(timer);
+    };
+  }, [offlineSession, checkSession]);
 
   useEffect(() => {
     const handlePopState = () => setView(viewFromPath(window.location.pathname));
@@ -94,25 +146,30 @@ export function useTournamentApp(initialView: View) {
       .then(async (response) => {
         if (response.ok) setPlayerRows((await response.json()).players);
       })
+      .catch(() => undefined)
       .finally(() => setPlayersLoading(false));
     if (user.role === "administrator")
-      fetch(`${API_URL}/api/admin/sponsors`, { credentials: "include" }).then(async (response) => {
-        if (response.ok) {
-          const result = await response.json();
-          setSponsors(result.sponsors);
-          setSponsorTiers(result.tiers);
-        }
-      });
+      fetch(`${API_URL}/api/admin/sponsors`, { credentials: "include" })
+        .then(async (response) => {
+          if (response.ok) {
+            const result = await response.json();
+            setSponsors(result.sponsors);
+            setSponsorTiers(result.tiers);
+          }
+        })
+        .catch(() => undefined);
   }, [user]);
 
   async function logout() {
-    if (user)
+    // The device is cleared first: logging out must leave no player data behind, also offline.
+    clearStaffCache();
+    if (user && sessionConfirmed(user))
       await fetch(`${API_URL}/api/auth/logout`, {
         method: "POST",
         credentials: "include",
         headers: { "X-CSRF-Token": user.csrf_token },
-      });
-    setUser(null);
+      }).catch(() => undefined);
+    setUserState(null);
     setPlayerRows([]);
     setSponsors([]);
     setSponsorTiers([]);
