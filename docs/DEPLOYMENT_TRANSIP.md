@@ -110,11 +110,18 @@ PHP en MySQL rekenen allebei in UTC: PHP via `bootstrap.php`, MySQL via de sessi
 
 ## Geplande taken (cron)
 
-Stel in het TransIP-controlepaneel (Cronjobs) deze taak in, zo vaak als het pakket toestaat; elke 5 minuten is het doel:
+Stel in het TransIP-controlepaneel (Cronjobs) deze twee taken in, zo vaak als het pakket toestaat. Voor de e-mail is elke minuut het doel, voor het onderhoud elke 5 minuten:
 
 ```text
+* * * * * php ~/matchpoint/bin/send-mail.php >> ~/matchpoint/logs/send-mail.log 2>&1
 */5 * * * * php ~/matchpoint/bin/maintenance.php >> ~/matchpoint/logs/maintenance.log 2>&1
 ```
+
+**E-mail (`bin/send-mail.php`).** De API verstuurt zelf geen e-mail: elk verzoek zet de mail in de wachtrij (`email_jobs`) en deze taak verstuurt hem via Brevo, in groepjes van 20 en hooguit 50 seconden per run. Lukt verzenden niet (Brevo onbereikbaar, 429 of 5xx), dan probeert hij het na 1, 2, 4 en 8 minuten opnieuw; na de vijfde poging staat de mail op Mislukt in E-mail → Verzendhistorie. Zonder `BREVO_API_KEY` blijft alles in de wachtrij staan tot de key is ingevuld. Links met een token (inschrijving beheren, uitnodigingen, wachtwoordherstel) worden pas bij het verzenden gemaakt; hun geldigheid begint dan. De taak zet ook het dagoverzicht klaar zodra de tijd uit Instellingen voorbij is (alleen met een samenvattingsadres). Iedere run schrijft één regel met aantallen naar het cronlog; twee runs tegelijk kan niet.
+
+- Draait PHP als PHP-FPM, dan krijgt een mail na het antwoord op het verzoek al één verzendpoging, zodat een bevestiging niet op de volgende cronrun wacht. Onder mod_php wacht hij op de cronrun.
+- Kan cron alleen elke 5 minuten of per uur, dan komt de bevestigingsmail later; verder werkt alles hetzelfde.
+- Een handmatige run: `php ~/matchpoint/bin/send-mail.php`. Een verzending die halverwege stopt, gaat bij de volgende run verder; niemand krijgt een mail twee keer.
 
 `bin/maintenance.php` controleert open Mollie-betalingen (een gemiste webhook wordt zo alsnog bevestigd), sluit vastgelopen reserveringen, laat wachtlijstuitnodigingen na 48 uur verlopen en verwijdert uploads waar niets meer naar verwijst (pas na 24 uur). Iedere run schrijft één regel naar het cronlog en alleen bij wijzigingen een regel in de auditlog. Twee runs tegelijk kan niet: de tweede stopt meteen.
 
@@ -122,7 +129,7 @@ Stel in het TransIP-controlepaneel (Cronjobs) deze taak in, zo vaak als het pakk
 - Proberen zonder iets te wijzigen: `php ~/matchpoint/bin/maintenance.php --dry-run`. Eén stap: `--only=payments|reservations|waitlist|uploads`.
 - Werkt cron alleen per uur, dan klopt alles nog steeds; alleen de vertraging wordt groter.
 
-De changes `email-delivery-queue` en `privacy-retention` voegen later hun eigen stappen of scripts toe.
+De change `privacy-retention` voegt later een eigen stap toe.
 
 ## Nog te bevestigen op TransIP
 

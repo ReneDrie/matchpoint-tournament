@@ -16,9 +16,9 @@ Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zij
 
 ## Huidige volgende stap
 
-### `email-delivery-queue`, en staging op TransIP zodra de gegevens er zijn
+### Staging op TransIP zodra de gegevens er zijn, daarna `privacy-retention`, `mollie-refunds` en `tournament-editions`
 
-CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). `bin/maintenance.php` doet het achtergrondwerk via cron (`scheduled-maintenance`). Beheerpaden volgen nu dezelfde regels als de openbare inschrijving (`fix-crm-consistency`). “Plan nu” maakt nu een realistisch programma (`improve-schedule-planning`). De volgende change in `docs/OPENSPEC_GAP_ANALYSIS.md` is `email-delivery-queue`. Zet `PRIVACY_URL` en `TERMS_URL` zodra de definitieve documenten er zijn. Stel op staging de cronjob in (`docs/DEPLOYMENT_TRANSIP.md`). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
+CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek en de stagingchecklist staan er (`production-operations`). Nog af te ronden in die change: de proefronde met een Host, de stagingchecklist op TransIP en jouw review van dit document. De wedstrijden- en planningsschermen werken nu ook bij wegvallende wifi (`host-view-resilience`). `bin/maintenance.php` doet het achtergrondwerk via cron (`scheduled-maintenance`). Beheerpaden volgen nu dezelfde regels als de openbare inschrijving (`fix-crm-consistency`). “Plan nu” maakt nu een realistisch programma (`improve-schedule-planning`). Alle e-mail loopt via een wachtrij met `bin/send-mail.php` als cronjob (`email-delivery-queue`). De volgende changes in `docs/OPENSPEC_GAP_ANALYSIS.md` wachten deels op de productiegegevens. Zet `PRIVACY_URL` en `TERMS_URL` zodra de definitieve documenten er zijn. Stel op staging de twee cronjobs in (`docs/DEPLOYMENT_TRANSIP.md`). Staging op TransIP wacht op de accountgegevens. Draai daar na de eerste upload `php bin/revalidate-logos.php` op de map met sponsorlogo's, en controleer dat een afbeelding van 8 MB wordt geaccepteerd.
 
 ## 0. Technische basis en beheerinterface
 
@@ -58,9 +58,9 @@ CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek e
 - 🟡 Mollie-betaalflow end-to-end getest met een nagebootste Mollie in de integratietests. Een betaling met de echte testkey staat op `docs/STAGING_CHECKLIST.md`.
 - ✅ Veilige bevestigingspagina met actuele Mollie-status, oplopende polling, pauze in verborgen tabbladen en een knop “Status nu controleren”.
 - ✅ Idempotente webhook/statusverwerking.
-- 🟡 Betaalbevestigingsmail en andere mails gaan via Brevo als de key is ingesteld. Zonder key of na een fout blijft een mail in de wachtrij staan en wordt hij nooit verstuurd (`email-delivery-queue`).
+- ✅ Alle e-mail gaat via een duurzame wachtrij: een verzoek zet de mail klaar en `bin/send-mail.php` (cron, elke minuut) verstuurt hem via Brevo, met time-outs en tot vijf pogingen (na 1, 2, 4 en 8 minuten). Geen verzoek wacht op Brevo. Zonder key blijft mail in de wachtrij tot de key er is. Links met een token worden pas bij het verzenden gemaakt; er staat geen token of link in de database.
 - ✅ Wachtlijstformulier, dashboardbeheer, plekreservering en veilige uitnodigingslink.
-- 🟡 Uitnodigingsmail via Brevo; dezelfde kanttekening over de wachtrij (`email-delivery-queue`).
+- ✅ Uitnodigingsmail via de wachtrij; de 48 uur van de gereserveerde plek gaan in bij het uitnodigen.
 - ✅ Beveiligde, eenmalige e-maillinks met 30 minuten geldigheid en speler-selfservice. De linkaanvraag gaf tot 30 november 2026 een 500 voor bekende adressen; nu altijd 202, alleen voor de actuele editie en met voorkeur voor de bevestigde inschrijving.
 - ✅ Wachtlijstaanmelding geeft voor nieuwe en bestaande adressen hetzelfde antwoord en toont geen positie meer.
 - ✅ Berichtenlogboek bevat geen tokens of links meer; berichttypen worden in de applicatie gecontroleerd (`Mail::MESSAGE_TYPES`).
@@ -69,7 +69,7 @@ CI, frontend-unittests, verzoeklog, backups met hersteloefening, het draaiboek e
 - ⬜ Meerdere edities: er is nog geen manier om een editie aan te maken, beheerroutes vallen terug op editie 1 en de privacy- en voorwaardenversie staan op `draft-1` (`tournament-editions`).
 - ✅ Achtergrondtaak `bin/maintenance.php` (cron, elke 5 minuten): controleert betalingen die langer dan 10 minuten open staan bij Mollie (gemiste webhook → één bevestiging en één mail), sluit vastgelopen reserveringen, laat wachtlijstuitnodigingen na 48 uur verlopen en ruimt uploads zonder verwijzing op na 24 uur. Het wachtlijstoverzicht verandert zelf geen gegevens meer. Terugbetalingen volgen met `mollie-refunds`.
 
-Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired` en `refund_required`, betaalvelden (`idempotency_key`, `checkout_url`, `last_checked_at`) en de unieke sleutel op actieve inschrijvingen toe. `010_staff_password_resets.sql` voegt reset-tokens en het e-mailberichttype voor staff-wachtwoordherstel toe. `011_email_log_hardening.sql` maakt `email_messages.message_type` een VARCHAR(40) en verwijdert eerder gelogde links onomkeerbaar uit `metadata_json`; deze migratie moet ook op de lokale ontwikkeldatabase worden toegepast.
+Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired` en `refund_required`, betaalvelden (`idempotency_key`, `checkout_url`, `last_checked_at`) en de unieke sleutel op actieve inschrijvingen toe. `010_staff_password_resets.sql` voegt reset-tokens en het e-mailberichttype voor staff-wachtwoordherstel toe. `011_email_log_hardening.sql` maakt `email_messages.message_type` een VARCHAR(40) en verwijdert eerder gelogde links onomkeerbaar uit `metadata_json`; deze migratie moet ook op de lokale ontwikkeldatabase worden toegepast. `015_email_queue.sql` voegt de wachtrij (`email_jobs`) en verzendingen (`email_campaigns`) toe.
 
 ## 2. CRM en toernooibeheer
 
@@ -99,10 +99,10 @@ Relevante migraties: `013_registration_checkout.sql` voegt de statussen `expired
 - 🟡 Een annulering of terugbetaling is als status wijzigbaar, maar nog niet gekoppeld aan een echte Mollie-refund (`mollie-refunds`).
 - ✅ Sponsorlogo veilig als SVG uploaden, vervangen en tonen.
 - ✅ Wachtlijst beheren vanuit het dashboard, inclusief uitnodigen en verwijderen.
-- 🟡 Handmatige e-mail aan gefilterde, geselecteerde of alle deelnemers, inclusief voorbeeld en verzendhistorie. De server stuurt alleen naar de getoonde, nog actieve ontvangers en de bevestiging noemt het aantal van de server. Grote verzendingen kunnen nog halverwege stoppen (`email-delivery-queue`).
+- 🟡 Handmatige e-mail aan gefilterde, geselecteerde of alle deelnemers, inclusief voorbeeld en verzendhistorie. De server stuurt alleen naar de getoonde, nog actieve ontvangers en de bevestiging noemt het aantal van de server. Een verzending wordt met één taak per ontvanger en een auditregel opgeslagen voordat er iets wordt verstuurd; stopt de worker halverwege, dan gaat de volgende run verder en krijgt niemand de mail twee keer. Het scherm toont per verzending wat in de wachtrij staat, verzonden en mislukt is.
 - ✅ Auditlog zichtbaar voor Administrators, met filters op actie, datum en entiteit, detailweergave en paginering.
 - ✅ Excel-export naast CSV, met vaste kopregel, getypeerde datums en veilige tekstvelden. De export bevat altijd de hele editie; filteren kan nog niet.
-- ⬜ Dagelijkse samenvattingsmail: de instellingen bestaan, maar er wordt niets verstuurd (`email-delivery-queue`).
+- ✅ Dagoverzicht per e-mail op het ingestelde tijdstip (alleen met een samenvattingsadres): nieuwe inschrijvingen, betalingen, annuleringen, wachtlijstaanmeldingen en mislukte e-mails, alleen als aantallen.
 - ✅ Sponsorlimieten gelden alleen bij koppelen of verplaatsen; spelers van een inactieve sponsor blijven te wijzigen en te annuleren. Een pakket of override kan niet lager dan het aantal bevestigde spelers.
 - ✅ Sponsorwebsite alleen als http(s)-adres, sponsor verwijderen (alleen zonder spelers; logo en sponsorslides gaan mee) en een factuurbedrag per sponsor naast de pakketprijs.
 - ✅ “Geen lid van de tennisbond” wordt opgeslagen en geldt bij iedere wijziging (beheer en selfservice). In selfservice kan een nieuwe Spotify-track worden gekozen; nieuwe tekst zonder track wist de oude link.
@@ -238,7 +238,6 @@ Gearchiveerd op 30 november 2026, met hun eisen overgenomen in `openspec/specs/`
 
 In de aanbevolen volgorde (`docs/OPENSPEC_GAP_ANALYSIS.md`):
 
-1. `email-delivery-queue`
-2. `privacy-retention`, `mollie-refunds`, `tournament-editions` (wachten deels op de productiegegevens hierboven)
+1. `privacy-retention`, `mollie-refunds`, `tournament-editions` (wachten deels op de productiegegevens hierboven)
 
 Nog open in afgeronde changes: `transip-static-deployment` taak 4.3 (staging op TransIP) en in `production-operations` de proefronde, de stagingchecklist en de review van dit document.

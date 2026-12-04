@@ -279,9 +279,22 @@ export type EmailMessage = {
   message_type: string;
   recipient_email: string;
   subject: string;
-  status: "queued" | "sent" | "delivered" | "bounced" | "failed";
+  status: "queued" | "sent" | "delivered" | "bounced" | "failed" | "cancelled";
   sent_at: string | null;
   created_at: string;
+};
+
+/** A broadcast and how far bin/send-mail.php has got with it. */
+export type EmailCampaign = {
+  id: number;
+  subject: string;
+  recipient_count: number;
+  created_at: string;
+  created_by_name: string | null;
+  queued: number;
+  sent: number;
+  failed: number;
+  cancelled: number;
 };
 
 /** The participant fields every staff member receives; Hosts get only these. */

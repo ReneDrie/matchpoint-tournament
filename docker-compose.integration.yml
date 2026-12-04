@@ -19,6 +19,9 @@ services:
       MOLLIE_FAKE: "true"
       MOLLIE_FAKE_GET_STATUS: paid
       BREVO_API_KEY: ""
+      # Test-only fake Brevo used by bin/send-mail.php; the control file sets its HTTP status.
+      BREVO_FAKE: "true"
+      BREVO_FAKE_CONTROL_PATH: /tmp/matchpoint-fake-brevo.json
       MAIL_OUTBOX_PATH: /tmp/matchpoint-mail-outbox.jsonl
       REQUEST_LOG_PATH: /tmp/matchpoint-requests.log
       # Test-only fake Mollie controls and call log (see PaymentGateway).

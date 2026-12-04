@@ -320,7 +320,7 @@ test("keeps registration configuration and validation wired to the API", async (
   assert.match(communicationHooks, /\/api\/admin\/emails\/broadcast/);
   assert.match(publicTournamentHooks, /\/api\/public\/tournament-page/);
   assert.match(router, /publicTournamentPagePayload/);
-  assert.match(router, /email\.broadcast_sent/);
+  assert.match(router, /email\.broadcast_queued/);
   assert.match(modalHooks, /event\.key !== "Escape"/);
   assert.match(modalHooks, /openModals\.at\(-1\)/);
   assert.match(router, /draw\.saved/);
