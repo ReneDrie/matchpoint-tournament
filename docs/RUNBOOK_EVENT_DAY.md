@@ -90,6 +90,21 @@ php ~/matchpoint/bin/create-admin.php <e-mail> "<naam>" '<nieuw wachtwoord van m
 3. **Database stuk of gegevens kwijt:** zet de laatste backup terug (zie hieronder). Uitslagen die na die backup zijn ingevoerd moeten opnieuw worden ingevoerd; gebruik daarvoor de papieren notities.
 4. **Na herstel:** controleer `/api/health`, log in, controleer de laatste uitslagen op `/beheer/wedstrijden` en `/toernooi`.
 
+### E-mail komt niet aan
+
+De site verstuurt e-mail niet zelf: hij zet de mail in een wachtrij en een cronjob verstuurt hem, meestal binnen een minuut. Dat geldt ook voor de mail van "Wachtwoord vergeten".
+
+1. **Kijk in E-mail → Verzendhistorie.**
+   - _In wachtrij_: nog niet verstuurd. Ga naar stap 2.
+   - _Mislukt_: Brevo weigerde de mail, vijf pogingen in ongeveer een kwartier lukten niet, of de verzending werd onderbroken. De mail wordt niet meer verstuurd. Vraag de speler of Host het opnieuw aan te vragen, of stuur een nieuwe mail.
+   - _Vervallen_: de mail was niet meer van toepassing toen hij aan de beurt was, bijvoorbeeld omdat er een nieuwere herstellink of uitnodiging is aangevraagd of de speler zich heeft afgemeld.
+   - _Verzonden_: Brevo heeft hem aangenomen. Laat de ontvanger in de spammap kijken.
+2. **Laat het technische contact in het cronlog kijken:** `tail -5 ~/matchpoint/logs/send-mail.log`. Elke run schrijft één regel met aantallen.
+   - Geen regel van de laatste minuten: de cronjob draait niet. Start hem met de hand: `php ~/matchpoint/bin/send-mail.php`.
+   - `brevo=off`: de Brevo-key ontbreekt in de `.env`. Alles blijft in de wachtrij staan tot de key is ingevuld.
+   - `retried=` groter dan 0: Brevo is tijdelijk niet bereikbaar. De mail wordt na 1, 2, 4 en 8 minuten opnieuw geprobeerd.
+3. **Een Administrator moet nu inloggen** en de herstelmail komt niet: gebruik `bin/create-admin.php` (zie "Een Administrator kan niet inloggen").
+
 ## Backups
 
 Backups worden gemaakt met `bin/backup.sh`: een databasedump en een archief van `uploads/`, met controlegetallen. Hij bewaart 14 dagelijkse en 8 wekelijkse sets.
