@@ -4,9 +4,9 @@ Dit document is het voortgangslogboek. Wat het systeem moet doen staat in de Ope
 
 Bij de audit van november 2026 bleken enkele ✅-punten niet te kloppen. Die zijn gecorrigeerd: ✅ betekent hieronder werkend en getest, 🟡 gedeeltelijk, ⬜ nog niet gebouwd.
 
-**Laatst bijgewerkt:** 30 november 2026
+**Laatst bijgewerkt:** 4 december 2026
 **Huidige hoofdbranch:** `main`  
-**Laatste afgeronde feature:** Realistische planning (OpenSpec-change `improve-schedule-planning`)
+**Laatste afgeronde feature:** E-mail via een wachtrij (OpenSpec-change `email-delivery-queue`)
 
 ## Statuslegenda
 
