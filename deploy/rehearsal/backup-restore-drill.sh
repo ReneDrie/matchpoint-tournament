@@ -49,8 +49,10 @@ set_file="$(ls "$work"/backups/daily/*.sha256)"
 echo "3. Herstellen in een nieuwe, lege database met bin/restore.sh"
 docker run -d --name "$project-restore-db" --network "$network" -e MYSQL_ROOT_PASSWORD=drill-root \
   -e MYSQL_DATABASE=matchpoint_restore -e MYSQL_USER=restore -e MYSQL_PASSWORD=restore mysql:8.4 >/dev/null
+# Ready means reachable over TCP: on first start MySQL runs a temporary server without networking
+# (the socket already answers then) and restarts, so a socket check can pass too early.
 for _ in $(seq 1 90); do
-  docker exec "$project-restore-db" mysql -urestore -prestore -e 'SELECT 1' matchpoint_restore >/dev/null 2>&1 && break; sleep 1
+  docker exec "$project-restore-db" mysql --protocol=TCP -h127.0.0.1 -urestore -prestore -e 'SELECT 1' matchpoint_restore >/dev/null 2>&1 && break; sleep 1
 done
 run_mysql_image -e DB_HOST="$project-restore-db" -e DB_DATABASE=matchpoint_restore -e DB_USERNAME=restore -e DB_PASSWORD=restore \
   mysql:8.4 bash /app/bin/restore.sh "/work/backups/daily/$(basename "$set_file")" --uploads /work/restored-uploads --yes
